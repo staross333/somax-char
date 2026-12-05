@@ -1,0 +1,282 @@
+"""Run inside Blender:
+  blender -b -P blender_export.py -- <package.npz> <albedo.png> <out.fbx> <name> [--verify] [--detail detail_bake.npz]
+
+Builds one armature (78 public SOMA joints) + 3 skinned LOD meshes from a fit package,
+assigns a single material with the baked albedo, exports FBX (+ .blend), and with
+--verify re-imports the FBX, poses a few bones and renders a check image.
+"""
+import math
+import sys
+from pathlib import Path
+
+import bpy
+import numpy as np
+from mathutils import Matrix, Vector
+
+argv = sys.argv[sys.argv.index("--") + 1:]
+pkg_path, tex_path, fbx_path, name = argv[:4]
+verify = "--verify" in argv
+pkg = np.load(pkg_path)
+out_dir = Path(fbx_path).parent
+out_dir.mkdir(parents=True, exist_ok=True)
+
+# SOMA: Y-up, +Z forward, metres  ->  Blender: Z-up, -Y forward
+C = np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]], np.float64)
+C4 = np.eye(4)
+C4[:3, :3] = C
+
+
+def atlas_uv(uv):
+    tile = np.clip(np.floor(uv[:, 0]), 0, 2)
+    local = np.stack([uv[:, 0] - tile, uv[:, 1]], 1)
+    off = np.stack([(tile % 2) * 0.5, 0.5 - (tile // 2) * 0.5], 1)
+    return local * 0.5 + off
+
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+scene = bpy.context.scene
+
+# ---------------------------------------------------------------- armature
+names = [str(n) for n in pkg["joint_names"]]
+parents = pkg["parents"].astype(int)
+bind = pkg["bind_world"].astype(np.float64)  # (J,4,4) column-vector convention
+bind_b = np.einsum("ij,njk->nik", C4, bind)
+heads = bind_b[:, :3, 3]
+children = {i: [c for c in range(len(names)) if parents[c] == i and c != i] for i in range(len(names))}
+
+arm_data = bpy.data.armatures.new(f"{name}_Skeleton")
+arm_obj = bpy.data.objects.new(f"{name}_Skeleton", arm_data)
+scene.collection.objects.link(arm_obj)
+bpy.context.view_layer.objects.active = arm_obj
+bpy.ops.object.mode_set(mode="EDIT")
+ebones = []
+for i, n in enumerate(names):
+    eb = arm_data.edit_bones.new(n)
+    h = Vector(heads[i])
+    kids = [c for c in children[i] if not names[c].endswith("Eye") and names[c] != "Jaw"] or children[i]
+    if kids:
+        tail = Vector(heads[kids[0]])
+    elif parents[i] != i and i > 0:
+        d = h - Vector(heads[parents[i]])
+        tail = h + d.normalized() * max(0.3 * d.length, 0.02)
+    else:
+        tail = h + Vector((0, 0, 0.1))
+    if (tail - h).length < 1e-3:
+        tail = h + Vector((0, 0, 0.05))
+    eb.head, eb.tail = h, tail
+    eb.align_roll(Vector(bind_b[i, :3, 2]))
+    ebones.append(eb)
+for i, eb in enumerate(ebones):
+    if parents[i] != i and parents[i] >= 0 and i > 0:
+        eb.parent = ebones[parents[i]]
+        eb.use_connect = False
+bpy.ops.object.mode_set(mode="OBJECT")
+
+# ---------------------------------------------------------------- material
+mat = bpy.data.materials.new(f"{name}_Skin")
+mat.use_nodes = True
+nt = mat.node_tree
+bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+img_node = nt.nodes.new("ShaderNodeTexImage")
+img_node.image = bpy.data.images.load(str(Path(tex_path).resolve()))
+nt.links.new(img_node.outputs[0], bsdf.inputs[0])
+rough = next((i for i in bsdf.inputs if i.identifier == "Roughness"), None)
+if rough is not None:
+    rough.default_value = 0.6
+
+
+def polys_of(lod):
+    fvi, fvc = pkg[f"{lod}_fvi"], pkg[f"{lod}_fvc"]
+    starts = np.concatenate([[0], np.cumsum(fvc)[:-1]])
+    return [fvi[s:s + c].tolist() for s, c in zip(starts, fvc)]
+
+
+def bake_normal_map(detail_path, out_png):
+    """Object-space hi-res normals (from bake_texture.py) -> tangent-space map, using Blender's
+    MikkTSpace tangents of the posed LOD0 (same UVs/topology as the exported mesh)."""
+    d = np.load(detail_path)
+    me = bpy.data.meshes.new("_bake_tmp")
+    me.from_pydata((pkg["posed_mid"].astype(np.float64) @ C.T).tolist(), [], polys_of("mid"))
+    me.update()
+    uvl = me.uv_layers.new(name="UVMap")
+    uvl.data.foreach_set("uv", atlas_uv(pkg["mid_uv"])[pkg["mid_uvidx"]].astype(np.float32).ravel())
+    me.polygons.foreach_set("use_smooth", np.ones(len(me.polygons), bool))
+    me.calc_tangents(uvmap="UVMap")
+    nl = len(me.loops)
+    tan = np.empty(nl * 3, np.float32); me.loops.foreach_get("tangent", tan); tan = tan.reshape(-1, 3)
+    sgn = np.empty(nl, np.float32); me.loops.foreach_get("bitangent_sign", sgn)
+    nor = np.empty(nl * 3, np.float32); me.loops.foreach_get("normal", nor); nor = nor.reshape(-1, 3)
+    bit = sgn[:, None] * np.cross(nor, tan)
+    bpy.data.meshes.remove(me)
+    tri_loop, tid, bw, hn = d["tri_loop"], d["tid"], d["bary"], d["normal"]
+    R = tid.shape[0]
+    rgb = np.zeros((R, R, 3), np.float32)
+    unit = lambda x: x / (np.linalg.norm(x, axis=-1, keepdims=True) + 1e-12)  # noqa: E731
+    for r0 in range(0, R, 256):  # row chunks keep memory low
+        L = tri_loop[tid[r0:r0 + 256]]           # (rows, R, 3) loop ids
+        w = bw[r0:r0 + 256][..., None]
+        T = unit((tan[L] * w).sum(-2)); B = unit((bit[L] * w).sum(-2)); N = unit((nor[L] * w).sum(-2))
+        h = hn[r0:r0 + 256] @ C.T.astype(np.float32)
+        ts = unit(np.stack([(h * T).sum(-1), (h * B).sum(-1), (h * N).sum(-1)], -1))
+        rgb[r0:r0 + 256] = ts * 0.5 + 0.5
+    img = bpy.data.images.new(Path(out_png).stem, R, R, alpha=False)
+    img.colorspace_settings.name = "Non-Color"
+    rgba = np.concatenate([rgb[::-1], np.ones((R, R, 1), np.float32)], -1)  # Blender rows: bottom first
+    img.pixels.foreach_set(rgba.ravel())
+    img.filepath_raw = str(out_png)
+    img.file_format = "PNG"
+    img.save()
+    print("normal map written", out_png)
+    return img
+
+
+if "--detail" in argv:
+    nimg = bake_normal_map(argv[argv.index("--detail") + 1], out_dir / f"{name}_normal.png")
+    nimg.colorspace_settings.name = "Non-Color"
+    ntex = nt.nodes.new("ShaderNodeTexImage")
+    ntex.image = nimg
+    nmap = nt.nodes.new("ShaderNodeNormalMap")
+    nmap.space = "TANGENT"
+    nmap.uv_map = "UVMap"
+    nt.links.new(ntex.outputs[0], next(i for i in nmap.inputs if i.identifier == "Color"))
+    nt.links.new(nmap.outputs[0], next(i for i in bsdf.inputs if i.identifier == "Normal"))
+    hp = Path(argv[argv.index("--detail") + 1]).with_name("height.png")
+    if hp.exists():
+        (out_dir / f"{name}_height.png").write_bytes(hp.read_bytes())
+
+# ---------------------------------------------------------------- LOD meshes
+for li, lod in enumerate(("mid", "low", "xlo")):
+    v = pkg[f"{lod}_verts"].astype(np.float64) @ C.T
+    polys = polys_of(lod)
+    me = bpy.data.meshes.new(f"{name}_LOD{li}")
+    me.from_pydata(v.tolist(), [], polys)
+    me.update()
+    uv = atlas_uv(pkg[f"{lod}_uv"])[pkg[f"{lod}_uvidx"]]
+    uvl = me.uv_layers.new(name="UVMap")
+    uvl.data.foreach_set("uv", uv.astype(np.float32).ravel())
+    me.polygons.foreach_set("use_smooth", np.ones(len(me.polygons), bool))
+    me.materials.append(mat)
+    ob = bpy.data.objects.new(f"{name}_LOD{li}", me)
+    scene.collection.objects.link(ob)
+    ob.parent = arm_obj
+    mod = ob.modifiers.new("Armature", "ARMATURE")
+    mod.object = arm_obj
+    W = pkg[f"{lod}_weights"]
+    # keep top-8 influences, renormalise (engine friendly)
+    order = np.argsort(-W, axis=1)[:, :8]
+    topw = np.take_along_axis(W, order, 1)
+    topw[topw < 1e-4] = 0
+    topw /= topw.sum(1, keepdims=True) + 1e-12
+    groups = [ob.vertex_groups.new(name=n) for n in names]
+    for vi in range(len(v)):
+        for j, w in zip(order[vi], topw[vi]):
+            if w > 0:
+                groups[j].add([vi], float(w), "REPLACE")
+    # drop empty groups
+    used = set(np.unique(order[topw > 0]).tolist())
+    for j in sorted(set(range(len(names))) - used, reverse=True):
+        ob.vertex_groups.remove(groups[j])
+    if li > 0:
+        ob.hide_render = True
+    print(f"{lod}: {len(v)} verts, {len(polys)} polys")
+
+# ---------------------------------------------------------------- eyeballs (eyes.py), rigid on the eye bones
+eyes_path = Path(pkg_path).with_name("eyes.npz")
+if eyes_path.exists():
+    ed = np.load(eyes_path)
+    emat = bpy.data.materials.new(f"{name}_Eye")
+    emat.use_nodes = True
+    ent = emat.node_tree
+    ebsdf = next(n for n in ent.nodes if n.type == "BSDF_PRINCIPLED")
+    attr = ent.nodes.new("ShaderNodeVertexColor")
+    attr.layer_name = "Col"
+    ent.links.new(attr.outputs[0], ebsdf.inputs[0])
+    er = next((i for i in ebsdf.inputs if i.identifier == "Roughness"), None)
+    if er is not None:
+        er.default_value = 0.15
+    for side in ("Left", "Right"):
+        v = ed[f"{side}_verts"].astype(np.float64) @ C.T
+        fvi, fvc = ed[f"{side}_fvi"], ed[f"{side}_fvc"]
+        starts = np.concatenate([[0], np.cumsum(fvc)[:-1]])
+        me = bpy.data.meshes.new(f"{name}_{side}Eye")
+        me.from_pydata(v.tolist(), [], [fvi[s:s + c].tolist() for s, c in zip(starts, fvc)])
+        me.update()
+        ca = me.color_attributes.new("Col", "FLOAT_COLOR", "POINT")
+        col = np.concatenate([ed[f"{side}_col"], np.ones((len(v), 1), np.float32)], 1)
+        ca.data.foreach_set("color", col.ravel())
+        me.polygons.foreach_set("use_smooth", np.ones(len(me.polygons), bool))
+        me.materials.append(emat)
+        ob = bpy.data.objects.new(f"{name}_{side}Eye", me)
+        scene.collection.objects.link(ob)
+        ob.parent = arm_obj
+        mod = ob.modifiers.new("Armature", "ARMATURE")
+        mod.object = arm_obj
+        ob.vertex_groups.new(name=f"{side}Eye").add(list(range(len(v))), 1.0, "REPLACE")
+        print(f"{side} eye: {len(v)} verts")
+
+blend_path = out_dir / f"{name}.blend"
+bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+bpy.ops.export_scene.fbx(
+    filepath=str(fbx_path), use_selection=False, object_types={"ARMATURE", "MESH"},
+    add_leaf_bones=False, bake_anim=False, path_mode="COPY", embed_textures=True,
+    mesh_smooth_type="FACE", use_armature_deform_only=False, primary_bone_axis="Y",
+    secondary_bone_axis="X", axis_forward="-Z", axis_up="Y",
+)
+print("exported", fbx_path)
+glb_path = str(Path(fbx_path).with_suffix(".glb"))
+try:
+    bpy.ops.export_scene.gltf(filepath=glb_path, export_format="GLB")
+    print("exported", glb_path)
+except Exception as e:  # keep FBX even if glTF export options differ between versions
+    print("glTF export failed:", e)
+
+if verify:
+    # Re-import the FBX into a clean scene, pose it, render LOD0/1/2 side by side.
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    scene = bpy.context.scene
+    bpy.ops.import_scene.fbx(filepath=str(fbx_path))
+    arm = next(o for o in scene.objects if o.type == "ARMATURE")
+    meshes = sorted([o for o in scene.objects if o.type == "MESH"], key=lambda o: o.name)
+    print("reimported:", arm.name, [(m.name, len(m.data.vertices), len(m.vertex_groups)) for m in meshes])
+    # pose
+    bpy.context.view_layer.objects.active = arm
+    bpy.ops.object.mode_set(mode="POSE")
+    pb = arm.pose.bones
+    for bn, ax, ang in (("LeftArm", "X", 60), ("RightForeArm", "X", -70), ("LeftLeg", "X", -45),
+                        ("RightShin", "X", 60), ("Head", "Z", 25), ("Spine2", "X", 10)):
+        if bn in pb:
+            pb[bn].rotation_mode = "XYZ"
+            setattr(pb[bn].rotation_euler, ax.lower(), math.radians(ang))
+    bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    ev = meshes[0].evaluated_get(dg)
+    pts = np.array([ev.matrix_world @ vv.co for vv in ev.to_mesh().vertices])
+    lo, hi = pts.min(0), pts.max(0)
+    ctr = (lo + hi) / 2
+    cam_data = bpy.data.cameras.new("cam")
+    cam_data.type = "ORTHO"
+    cam_data.ortho_scale = float(max(hi[2] - lo[2], hi[0] - lo[0]) * 1.15)
+    cam = bpy.data.objects.new("cam", cam_data)
+    scene.collection.objects.link(cam)
+    ang = math.radians(25)
+    cam.location = (ctr[0] + 6 * math.sin(ang), ctr[1] - 6 * math.cos(ang), ctr[2])
+    cam.rotation_euler = (math.radians(90), 0, ang)
+    scene.camera = cam
+    sun = bpy.data.objects.new("sun", bpy.data.lights.new("sun", "SUN"))
+    sun.rotation_euler = (math.radians(50), math.radians(10), math.radians(30))
+    scene.collection.objects.link(sun)
+    eng = [e.identifier for e in bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items]
+    scene.render.engine = "BLENDER_WORKBENCH" if "BLENDER_WORKBENCH" in eng else eng[0]
+    try:
+        scene.display.shading.color_type = "TEXTURE"
+        scene.display.shading.light = "STUDIO"
+    except Exception as e:
+        print("shading:", e)
+    scene.render.resolution_x, scene.render.resolution_y = 600, 700
+    for k, m in enumerate(meshes):
+        for mm in meshes:
+            mm.hide_render = mm is not m
+        scene.render.filepath = str(out_dir / f"verify_{name}_LOD{k}.png")
+        bpy.ops.render.render(write_still=True)
+    print("verify renders written")
