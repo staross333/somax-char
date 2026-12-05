@@ -103,37 +103,196 @@ def _bilinear(img, x, y):
             + (im[y0 + 1, x0] * (1 - fx) + im[y0 + 1, x0 + 1] * fx) * fy)
 
 
+ROOT = Path(__file__).resolve().parent.parent
+NEUTRAL = ROOT / "ext" / "SOMA-X" / "assets" / "SOMA_neutral.npz"
+LANDMARKER = Path.home() / ".cache" / "frommhr" / "face_landmarker.task"
+
+# Canonical SOMA mid-mesh vertex IDs paired to MediaPipe FaceLandmarker indices:
+# (mp_left, mp_right_or_None, vid_left). Right-side IDs are derived via mirror_vert_indices.
+_LM_PAIRS = (
+    (362, 133, 13791), (263, 33, 5135), (398, 173, 5027), (382, 155, 5049),
+    (386, 159, 13734), (385, 158, 4944), (387, 160, 5033),
+    (374, 145, 5044), (380, 153, 5142), (373, 144, 5043),
+    (336, 107, 4673), (295, 65, 393),
+    (6, None, 4505), (1, None, 4516), (2, None, 32), (358, 129, 13611),
+    (291, 61, 5096), (0, None, 11), (17, None, 4547),
+    (267, 37, 13572), (314, 84, 5370),
+    (152, None, 16), (425, 205, 4743), (365, 136, 501),
+)
+_PROF_MP_IDS = (6, 1, 2, 0, 17, 152, 386, 374, 358, 291, 425)
+_EYE_RIM_L = (362, 263, 398, 382, 386, 385, 387, 374, 380, 373)
+_EYE_RIM_R = (133, 33, 173, 155, 159, 158, 160, 145, 153, 144)
+# MediaPipe eyelid contours, in order around each eye opening (lower lid outer->inner, upper lid inner->outer)
+_EYE_OPENINGS = ((33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246),
+                 (263, 249, 390, 373, 374, 380, 381, 382, 362, 398, 384, 385, 386, 387, 388, 466))
+
+
+def _load_neutral_meta():
+    d = np.load(NEUTRAL)
+    mirror = d["mirror_vert_indices"]
+    lm_vids = {}
+    for ml, mr, vl in _LM_PAIRS:
+        lm_vids[ml] = vl
+        if mr is not None:
+            lm_vids[mr] = int(mirror[vl])
+    bags = np.union1d(d["segment_eye_bags"], d["segment_mouth_bag"])
+    return lm_vids, bags
+
+
+def _detect_landmarks(img_rgb):
+    if not LANDMARKER.is_file():
+        return None
+    try:
+        import mediapipe as mp
+        from mediapipe.tasks.python import BaseOptions
+        from mediapipe.tasks.python.vision import FaceLandmarker, FaceLandmarkerOptions
+        opts = FaceLandmarkerOptions(base_options=BaseOptions(model_asset_path=str(LANDMARKER)),
+                                     num_faces=1, min_face_detection_confidence=0.05,
+                                     min_face_presence_confidence=0.05)
+        H, W = img_rgb.shape[:2]
+        with FaceLandmarker.create_from_options(opts) as fnd:
+            # MediaPipe can miss a head that fills the picture or touches an edge (a close profile): retry
+            # with a margin of backdrop around it, and map the points back to the picture (as face_reader.py)
+            for k in (0, 0.15, 0.3, 0.5):
+                p = int(k * max(H, W))
+                img = np.pad(img_rgb, ((p, p), (p, p), (0, 0)), mode="edge") if p else img_rgb
+                res = fnd.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(img)))
+                if res.face_landmarks:
+                    pts = res.face_landmarks[0]
+                    if not p:
+                        return pts
+                    from types import SimpleNamespace
+                    return [SimpleNamespace(x=(q.x * (W + 2 * p) - p) / W, y=(q.y * (H + 2 * p) - p) / H, z=q.z)
+                            for q in pts]
+        return None
+    except Exception:
+        return None
+
+
+def _fit_tps(pts, vals, lam=1e-3):
+    """Regularised 2D Thin-Plate Spline mapping pts (M,2) -> vals (M,2)."""
+    ctr = pts.mean(0)
+    sc = max(float(np.std(pts)), 1.0)
+    p = (pts - ctr) / sc
+    M = len(p)
+    d2 = ((p[:, None, :] - p[None, :, :]) ** 2).sum(-1)
+    K = d2 * np.log(np.sqrt(d2) + 1e-12)
+    np.fill_diagonal(K, 0.0)
+    P = np.column_stack([np.ones(M), p])
+    A = np.zeros((M + 3, M + 3), np.float64)
+    A[:M, :M] = K + lam * np.eye(M)
+    A[:M, M:] = P
+    A[M:, :M] = P.T
+    sol = np.linalg.solve(A, np.vstack([vals, np.zeros((3, vals.shape[1]))]))
+    w, a = sol[:M], sol[M:]
+
+    def eval_tps(q):
+        qn = (q - ctr) / sc
+        d2q = ((qn[:, None, :] - p[None, :, :]) ** 2).sum(-1)
+        Kq = d2q * np.log(np.sqrt(d2q) + 1e-12)
+        Pq = np.column_stack([np.ones(len(qn)), qn])
+        return Kq @ w + Pq @ a
+
+    return eval_tps
+
+
+def _solve_pnp_and_tps(rv, lm_vids, mp_ids, lm_pts, W, H, view="front"):
+    """Perspective camera (best FOV) + smooth TPS residual warp from 3D rest landmarks to 2D."""
+    X = np.array([rv[lm_vids[i]] for i in mp_ids], np.float64)
+    x2 = np.array([[lm_pts[i].x * W, lm_pts[i].y * H] for i in mp_ids], np.float64)
+    if view == "front":
+        # Push eyelid rim targets 2px outward from each eye centre so the bevel samples lashline/skin, not sclera.
+        mp_idx = {m: k for k, m in enumerate(mp_ids)}
+        for rim_ids in (_EYE_RIM_L, _EYE_RIM_R):
+            ks = [mp_idx[m] for m in rim_ids if m in mp_idx]
+            if len(ks) >= 4:
+                c = x2[ks].mean(0)
+                d = x2[ks] - c
+                x2[ks] += 2.0 * d / np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1.0)
+    best = None
+    for fov in (12, 18, 25, 32, 40, 50, 60):
+        f = 0.5 * W / np.tan(np.radians(fov / 2))
+        K = np.array([[f, 0, W / 2], [0, f, H / 2], [0, 0, 1]], np.float64)
+        ok, rvec, tvec = cv2.solvePnP(X, x2, K, None, flags=cv2.SOLVEPNP_EPNP)
+        if not ok:
+            continue
+        ok, rvec, tvec = cv2.solvePnP(X, x2, K, None, rvec, tvec, True, cv2.SOLVEPNP_ITERATIVE)
+        if not ok:
+            continue
+        proj = cv2.projectPoints(X, rvec, tvec, K, None)[0][:, 0]
+        err = float(np.linalg.norm(proj - x2, axis=1).mean())
+        if best is None or err < best[0]:
+            best = (err, fov, K, rvec, tvec, proj)
+    if best is None:
+        return None
+    err, fov, K, rvec, tvec, proj0 = best
+    # Outer zero-displacement ring keeps the TPS warp localised to facial features
+    ctr = proj0.mean(0)
+    rad = max(float(np.linalg.norm(proj0 - ctr, axis=1).max()) * 1.45, 0.25 * W)
+    ang = np.linspace(0, 2 * np.pi, 16, endpoint=False)
+    ring = ctr + rad * np.stack([np.cos(ang), np.sin(ang)], 1)
+    tps = None
+    try:
+        cand = _fit_tps(np.vstack([proj0, ring]), np.vstack([x2 - proj0, np.zeros_like(ring)]), lam=1e-3)
+        # Verify the warp is fold-free across the face box
+        lo = np.maximum(proj0.min(0) - 40, 0)
+        hi = np.minimum(proj0.max(0) + 40, [W, H])
+        gx, gy = np.meshgrid(np.linspace(lo[0], hi[0], 32), np.linspace(lo[1], hi[1], 32))
+        gp = np.stack([gx.ravel(), gy.ravel()], 1)
+        dx = (cand(gp + [1.0, 0]) - cand(gp - [1.0, 0])) / 2.0
+        dy = (cand(gp + [0, 1.0]) - cand(gp - [0, 1.0])) / 2.0
+        detJ = (1 + dx[:, 0]) * (1 + dy[:, 1]) - dx[:, 1] * dy[:, 0]
+        if detJ.min() > 0.15:
+            tps = cand
+        else:
+            print(f"  TPS skipped (detJ min={detJ.min():.2f}), using PnP only")
+    except np.linalg.LinAlgError:
+        pass
+    print(f"  PnP fov={fov} mean={err:.2f}px" + (" + TPS" if tps else ""))
+    return K, rvec, tvec, tps
+
+
+def _head_weight_per_texel():
+    names = [str(n) for n in pkg["joint_names"]]
+    hj = [i for i, n in enumerate(names) if n in ("Head", "HeadEnd", "Jaw", "LeftEye", "RightEye")]
+    vw = pkg["mid_weights"][:, hj].sum(1).clip(0, 1)
+    return (vw[tv] * bary_px).sum(1), vw, names
+
+
 def project_face(col, face_json):
     """Head colour from the reader's front + left profile crops, blended over `col` (texels, uint8).
 
-    Orthographic cameras registered like the reader frames a picture: the crown row, the eye row and
-    the head's middle column in the picture match the rest-pose head's top, its eye joints' height and
-    the middle of its extent over the same band. The profile ignores x, so the right side of the head
-    takes the mirrored left profile. Texels neither picture sees well keep the scan's colour."""
+    Uses PnP perspective camera + smooth TPS landmark alignment when MediaPipe detects landmarks
+    (falls back to orthographic crown/eye/silhouette framing otherwise). Inner eye/mouth bag texels
+    do not receive photo eyeball/teeth colour; they are filled smoothly from the eyelid/lip rim."""
     fj = json.loads(Path(face_json).read_text())
     wd = Path(face_json).parent
-    names = [str(n) for n in pkg["joint_names"]]
-    hj = [i for i, n in enumerate(names) if n in ("Head", "HeadEnd", "Jaw", "LeftEye", "RightEye")]
+    lm_vids, bag_verts = _load_neutral_meta()
+    hw, vw, names = _head_weight_per_texel()
     rv = pkg["mid_verts"].astype(np.float64)
-    vw = pkg["mid_weights"][:, hj].sum(1).clip(0, 1)
     rvn = trimesh.Trimesh(rv, tri_v, process=False).vertex_normals
     rp = (rv[tv] * bary_px[..., None]).sum(1)
     rn = (rvn[tv] * bary_px[..., None]).sum(1)
     rn /= np.linalg.norm(rn, axis=1, keepdims=True) + 1e-9
-    hw = (vw[tv] * bary_px).sum(1)
+    in_bag = np.isin(tv, bag_verts).any(1)
+    head_idx = np.nonzero(hw > 0.05)[0]
+
     bw = pkg["bind_world"]
     eye_y = float(np.mean([bw[names.index(e)][1, 3] for e in ("LeftEye", "RightEye")]))
     head = rv[vw > 0.5]
     crown_y = head[:, 1].max()
-    band = head[head[:, 1] > eye_y - (crown_y - eye_y)]  # crown .. eyes + h/2, h = 2 (crown - eyes)
+    band = head[head[:, 1] > eye_y - (crown_y - eye_y)]
     acc, wsum, cover = np.zeros((len(rp), 3)), np.zeros(len(rp)), np.zeros(len(rp))
     nz, nx = rn[:, 2], np.abs(rn[:, 0])
-    # u: the picture's horizontal axis in rest space (front: +x to the right; left profile: face, +z, to the left)
-    # wn: how much each view counts; cv: whether the view covers the texel at all. Surfaces facing up/down
-    # (lips, nostrils, eyelid margins) face neither camera but must still take the picture, never the scan.
-    for view, u, ub, wn, cv in (
-            ("front", rp[:, 0], band[:, 0], np.clip(nz, 0, None) ** 2 + 0.02 * (nz > -0.3), np.clip((nz + 0.3) / 0.3, 0, 1)),
-            ("left", -rp[:, 2], -band[:, 2], nx ** 2, np.clip(nx / 0.4, 0, 1))):
+    # Texels landing inside the front picture's eye openings (iris, sclera): the mesh's lid margin, which the
+    # face model's eye shape doesn't line up with the photo's exactly. They take no photo colour in any view
+    # and are filled from the skin around them, like the eye bags.
+    in_eye = np.zeros(len(rp), bool)
+
+    for view, u, ub, wn_ortho, cv_ortho, mp_ids in (
+            ("front", rp[:, 0], band[:, 0], np.clip(nz, 0, None) ** 2 + 0.02 * (nz > -0.3),
+             np.clip((nz + 0.3) / 0.3, 0, 1), list(lm_vids)),
+            ("left", -rp[:, 2], -band[:, 2], nx ** 2, np.clip(nx / 0.4, 0, 1), list(_PROF_MP_IDS))):
         c = fj["crops_px"][view]
         img = cv2.imread(str(wd / f"face_{view}_crop.png"))[..., ::-1]
         if c.get("mirrored"):
@@ -142,27 +301,84 @@ def project_face(col, face_json):
         bg = np.median(np.concatenate([img[:20].reshape(-1, 3), img[:, :20].reshape(-1, 3),
                                        img[:, -20:].reshape(-1, 3)]), 0)
         fig = np.abs(img.astype(np.float64) - bg).sum(-1) > 30
-        # vertical: crown and eye rows; horizontal: the head's silhouette over the same band (the person's
-        # head proportions differ from the fitted head's, one scale for both axes would drift sideways)
-        sy = (c["eyes_px"] - c["crown_px"]) / (crown_y - eye_y)  # px per metre
-        r0, r1 = int(c["crown_px"]), int(min(H, c["eyes_px"] + 0.5 * c["head_px"]))
-        cols = np.nonzero(fig[r0:r1].any(0))[0]
-        sx = (cols.max() - cols.min()) / (ub.max() - ub.min())
-        px = cols.min() + sx * (u - ub.min())
-        py = c["crown_px"] + sy * (crown_y - rp[:, 1])
+        fig_in = cv2.erode(fig.astype(np.uint8), np.ones((5, 5), np.uint8))  # drop 2px anti-aliased backdrop halo
+
+        lm_pts = _detect_landmarks(img)
+        reg = _solve_pnp_and_tps(rv, lm_vids, mp_ids, lm_pts, W, H, view=view) if lm_pts is not None else None
+        if reg is not None:
+            K, rvec, tvec, tps = reg
+            rp_v = rp[head_idx].copy()
+            rn_v = rn[head_idx].copy()
+            if view == "left":  # right side of the head mirrors the left profile
+                rp_v[:, 0] = np.abs(rp_v[:, 0])
+                rn_v[:, 0] = np.abs(rn_v[:, 0])
+            p0 = cv2.projectPoints(rp_v, rvec, tvec, K, None)[0][:, 0]
+            if tps is not None:
+                p0 = p0 + tps(p0)
+            px = np.full(len(rp), -1.0)
+            py = np.full(len(rp), -1.0)
+            px[head_idx], py[head_idx] = p0[:, 0], p0[:, 1]
+            R_cam, _ = cv2.Rodrigues(rvec)
+            cam_pos = -(R_cam.T @ tvec.ravel())
+            to_cam = cam_pos - rp_v
+            to_cam /= np.linalg.norm(to_cam, axis=1, keepdims=True) + 1e-9
+            cos_v = np.full(len(rp), -1.0)
+            cos_v[head_idx] = (rn_v * to_cam).sum(1)
+            if view == "front":
+                wn = np.clip(cos_v, 0, None) ** 2 + 0.02 * (cos_v > -0.3)
+                cv = np.clip((cos_v + 0.3) / 0.3, 0, 1)
+            else:
+                # Front view owns forward-facing surfaces (nose bridge, inner eyes); profile takes sides/ears.
+                side_only = np.clip((0.45 - nz) / 0.35, 0, 1)
+                wn = (nx ** 2) * (cos_v > -0.1) * (side_only ** 2)
+                cv = np.clip(nx / 0.4, 0, 1) * (cos_v > -0.1) * side_only
+        else:
+            sy = (c["eyes_px"] - c["crown_px"]) / (crown_y - eye_y)
+            r0, r1 = int(c["crown_px"]), int(min(H, c["eyes_px"] + 0.5 * c["head_px"]))
+            cols = np.nonzero(fig[r0:r1].any(0))[0]
+            sx = (cols.max() - cols.min()) / (ub.max() - ub.min())
+            px = cols.min() + sx * (u - ub.min())
+            py = c["crown_px"] + sy * (crown_y - rp[:, 1])
+            wn, cv = wn_ortho, cv_ortho
+
         inside = (px >= 0) & (px < W - 1) & (py >= 0) & (py < H - 1)
         smp = _bilinear(img, px, py)
-        on_figure = np.abs(smp - bg).sum(1) > 30  # don't paint the backdrop onto the head
-        ok = inside & on_figure
+        on_figure = _bilinear(fig_in[..., None].astype(np.float64), px, py)[:, 0] > 0.99
+        if view == "front" and reg is not None:
+            opening = np.zeros((H, W), np.uint8)
+            for ring in _EYE_OPENINGS:
+                cv2.fillPoly(opening, [np.array([[lm_pts[i].x * W, lm_pts[i].y * H] for i in ring], np.int32)], 1)
+            # MediaPipe's contour runs a pixel or two inside the lids: grow it onto the lash line, so the
+            # texels just outside (the fill's source) are lid, not iris
+            eye_w = np.hypot((lm_pts[263].x - lm_pts[362].x) * W, (lm_pts[263].y - lm_pts[362].y) * H)
+            grow = max(1, int(round(0.04 * eye_w)))
+            opening = cv2.dilate(opening, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * grow + 1, 2 * grow + 1)))
+            # the projection ignores occlusion: only texels near the eye sockets can be the lids (not facing
+            # tested: the lid margin faces up, away from the camera, and still took photo colour at a low weight)
+            near_eye = cKDTree(rv[bag_verts]).query(rp, k=1, distance_upper_bound=0.015, workers=-1)[0] < 0.015
+            in_eye = inside & near_eye & (_bilinear(opening[..., None].astype(np.float64), px, py)[:, 0] > 0.5)
+            print(f"  {int(in_eye.sum())} texels inside the photo's eye openings, filled from the lids")
+        ok = inside & on_figure & ~in_bag & ~in_eye
         w = wn * ok
         acc += w[:, None] * smp
         wsum += w
         cover = np.maximum(cover, cv * ok)
+
     proj = acc / np.maximum(wsum, 1e-9)[:, None]
     a = np.clip((hw - 0.2) / 0.6, 0, 1) * cover * (wsum > 0)
     a = a * a * (3 - 2 * a)  # smoothstep: soft seams at the neck and where the views fade out
+    out = (col * (1 - a[:, None]) + proj * a[:, None]).round().clip(0, 255).astype(np.uint8)
+    # Fill inner eye/mouth bags (and the lid margins seen as eye in the photo) cleanly from the nearest
+    # projected outer-rim texels (soft AO inside).
+    fill = in_bag | in_eye
+    rim_mask = (~fill) & (hw > 0.5) & (a > 0.5)
+    if fill.any() and rim_mask.any():
+        dist, nn = cKDTree(rp[rim_mask]).query(rp[fill], k=8, workers=-1)
+        rim_col = np.median(out[rim_mask][nn].astype(np.float64), axis=1)  # median: one stray texel can't spread
+        ao = 1.0 - 0.35 * np.clip(dist[:, 0] / 0.008, 0, 1)[:, None]
+        out[fill] = (rim_col * ao).round().clip(0, 255).astype(np.uint8)
     print(f"face projection: {float((a > 0.5).mean()) * 100:.1f}% of texels from the pictures")
-    return (col * (1 - a[:, None]) + proj * a[:, None]).round().clip(0, 255).astype(np.uint8)
+    return out
 
 
 if args.mode == "scan":
@@ -259,6 +475,13 @@ if args.mode == "scan":
     fade = ((0.025 - best_t) / 0.01).clamp(0, 1)[:, None]
     if "mid_free" in pkg.files:  # no detail on hands / inner mouth+eyes (their shape is SOMA's, not the scan's)
         fade = fade * T((pkg["mid_free"][tv] * bary_px).sum(1))[:, None].clamp(0, 1) ** 2
+    _, bag_verts = _load_neutral_meta()
+    fade = fade * T((~np.isin(tv, bag_verts).any(1)).astype(np.float32))[:, None]
+    if args.face:  # grafted head came from the photos, not the scan: don't bake scan eye/mouth/nose normals onto it
+        hw, _, _ = _head_weight_per_texel()
+        ha = np.clip((hw - 0.2) / 0.6, 0, 1)
+        ha = ha * ha * (3 - 2 * ha)
+        fade = fade * T((1.0 - ha).astype(np.float32))[:, None]
     hn = hn * fade + N * (1 - fade)
     hn = hn / hn.norm(dim=1, keepdim=True).clamp(min=1e-9)
     hr = args.height_range

@@ -58,6 +58,13 @@ def flatten_backdrop(rgb8, border=20):
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
+def clean_edges(rgb8, n=6):
+    """Replace the outermost n pixels with the ones just inside. Generated and re-saved pictures often have
+    stray pixels on their very edge, and a single one in the top row reads as "the head is cut off". A head
+    that really leaves the picture still reaches the inner pixels."""
+    return np.pad(rgb8[n:-n, n:-n], ((n, n), (n, n), (0, 0)), mode="edge")
+
+
 def head_crop(rgb8, profile=False):
     """Square crop around the largest face (3.2 face widths), upscaled to 768 px; the picture
     unchanged when no face is found or the face is already large."""
@@ -79,6 +86,27 @@ def head_crop(rgb8, profile=False):
     crop = rgb8[y0:y1, x0:x1]
     k = 768 / crop.shape[0]
     return cv2.resize(crop, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC), (x0, y0, x1, y1)
+
+
+def find_eye_line(P, rgb8, landmarker):
+    """P.eye_line, retried on padded and mirrored copies when MediaPipe misses the face. Its detector can
+    miss a head that fills the picture or touches an edge (a close profile); with a margin of backdrop
+    around it, the same face is found. The result is mapped back to rgb8's pixels."""
+    try:
+        return P.eye_line(rgb8, landmarker)
+    except SystemExit as first:
+        H, W = rgb8.shape[:2]
+        for k in (0.15, 0.3, 0.5):
+            p = int(k * max(H, W))
+            padded = np.pad(rgb8, ((p, p), (p, p), (0, 0)), mode="edge")
+            for mirror in (False, True):
+                try:
+                    eye_y, right = P.eye_line(padded[:, ::-1] if mirror else padded, landmarker)
+                except SystemExit:
+                    continue
+                print(f"  face found with a {k:.0%} margin{' (mirrored)' if mirror else ''}")
+                return eye_y - p, right != mirror
+        raise first
 
 
 def main():
@@ -105,11 +133,11 @@ def main():
     views, crops = [], {}
     for name, path in (("front", a.front), ("left", a.profile)):
         rgb8, box = head_crop(P.open_picture(path), profile=name == "left")
-        rgb8 = flatten_backdrop(rgb8)
+        rgb8 = flatten_backdrop(clean_edges(rgb8))
         if a.work:
             cv2.imwrite(str(a.work / f"face_{name}_crop.png"), cv2.cvtColor(rgb8, cv2.COLOR_RGB2BGR))
         try:
-            eye_y, right = P.eye_line(rgb8, landmarker)
+            eye_y, right = find_eye_line(P, rgb8, landmarker)
         except SystemExit as e:
             raise SystemExit(f"{name} picture: {e}") from None
         mirrored = name == "left" and right  # the reader saw left profiles only

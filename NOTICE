@@ -1,0 +1,22 @@
+somax-char
+Copyright 2026 staross333
+
+This project is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It uses, but does not include, the following third-party work, each under its own licence:
+
+- SOMA-X (NVIDIA), Apache-2.0: body model, mesh, rig and eye meshes.
+  https://huggingface.co/nvidia/soma-x
+  SOMA-X's optional SMPL / SMPL-X / MANO correspondences relate to separately licensed models; this
+  project does not use them.
+- frommhr, Apache-2.0: head shape from front + profile pictures. Built on MHR (Meta), DINOv2 (Meta),
+  Anny (NAVER LABS Europe), all Apache-2.0, and MPFB2 masks (CC0).
+- MediaPipe Face Landmarker (Google), Apache-2.0.
+- HairDeck, Apache-2.0: hair assets.
+- three.js, MIT: the web viewer (app/web/vendor/three, with its own LICENSE).
+- Blender (Blender Foundation), GPL: runs scripts/blender_export.py; Blender itself is not included.
+- BONES-SEED (Bones Studio): the demo animations downloaded by scripts/fetch_anims.py are under the
+  dataset's own terms (https://huggingface.co/datasets/bones-studio/seed) and are not part of this project.
+
+The face preset pictures in data/Faces were generated with Google Gemini and are not covered by this
+project's licence.

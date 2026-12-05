@@ -4,7 +4,17 @@ Routes
   GET  /                         -> web UI
   PUT  /api/upload?name=x.glb    -> raw file body, returns {"id"}
   PUT  /api/jobs/<id>/face?view=front|profile&name=x.png -> raw image body for the frommhr face reader
+  GET  /api/face-presets         -> {"presets":[{folder,name,front,profile}], "folders":[{path,default,exists,count}]}
+                                    (<name>_front + <name>_side|_profile pictures in data/Faces and added folders)
+  GET  /api/face-presets/img?folder=<i>&file=<n> -> a preset picture
+  POST /api/face-folders         -> {"path"} adds a preset folder, {"path","remove":true} removes one
+  POST /api/jobs/<id>/face-preset -> {"folder","name"}: copy that pair in as the job's face pictures
   POST /api/jobs/<id>/fit        -> {"height","quality","smoothness",...,"use_face"}
+  POST /api/jobs/<id>/refine     -> same body; detail stage only, on the saved body fit
+  POST /api/jobs/<id>/face       -> same body; like refine with the face pictures, but fails (keeping the
+                                    current result) when the face can't be read
+  POST /api/jobs/<id>/bake       -> {"tex_res"}: texture + eyeballs, without exporting
+  GET  /api/jobs/<id>/textured   -> UV-split mesh + eyeballs to show the baked texture (scripts/preview.py)
   POST /api/jobs/<id>/stop
   POST /api/jobs/<id>/export     -> {"tex_res","name"}
   GET  /api/jobs/<id>            -> status json
@@ -12,6 +22,8 @@ Routes
   GET  /api/jobs/<id>/faces      -> int32 triangles (Fx3)
   GET  /api/jobs/<id>/rest       -> float32 rest-pose vertices
   GET  /api/jobs/<id>/file/<n>   -> download a result file
+  GET  /api/hairs                -> HairDeck hair files in data/hair
+  GET  /api/jobs/<id>/hair/<n>?size=&up=&forward=&collide= -> that hair fitted on the job's head (see scripts/hair.py)
 """
 import json
 import mimetypes
@@ -19,12 +31,13 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import traceback
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -37,9 +50,61 @@ os.chdir(SCRIPTS)  # fit modules use relative imports of each other
 BLENDER = os.environ.get("BLENDER", r"D:\Program Files\Blender Foundation\Blender 5.2\blender.exe")
 PY = sys.executable
 GPU_LOCK = threading.Lock()
+BUSY = ("queued", "fitting", "baking", "exporting")
 ALLOWED_EXT = {".glb", ".obj", ".ply", ".stl"}
 ALLOWED_IMG = {".png", ".jpg", ".jpeg", ".webp"}
 MAX_IMG_BYTES = 50 << 20
+FACES_DEFAULT = ROOT / "data" / "Faces"
+FACE_FOLDERS_CFG = ROOT / "data" / "face_folders.json"  # extra preset folders added from the UI
+# <name>_<view>[_<variant>]: the variant (e.g. "relight", "albedo") is part of the preset's name
+_PRESET_RE = re.compile(r"(.+)_(front|side|profile)(?:_(.+))?", re.I)
+
+
+def face_folders():
+    """Preset folders: data/Faces first, then the ones added in the UI."""
+    try:
+        extra = json.loads(FACE_FOLDERS_CFG.read_text())["folders"]
+    except (OSError, ValueError, KeyError, TypeError):
+        extra = []
+    return [str(FACES_DEFAULT)] + [f for f in extra if Path(f) != FACES_DEFAULT]
+
+
+def save_face_folders(folders):
+    FACE_FOLDERS_CFG.parent.mkdir(parents=True, exist_ok=True)
+    FACE_FOLDERS_CFG.write_text(json.dumps({"folders": folders[1:]}, indent=1))
+
+
+def face_presets():
+    """Face picture pairs <name>_front + <name>_side (or _profile) in each preset folder, rescanned per call.
+    A tag after the view (<name>_front_relight + <name>_side_relight) makes a separate preset <name>_relight."""
+    out = []
+    for i, folder in enumerate(face_folders()):
+        d = Path(folder)
+        if not d.is_dir():
+            continue
+        pairs = {}
+        for f in sorted(d.iterdir()):
+            m = _PRESET_RE.fullmatch(f.stem)
+            if m and f.suffix.lower() in ALLOWED_IMG and f.is_file():
+                name = m.group(1) + (f"_{m.group(3)}" if m.group(3) else "")
+                pairs.setdefault(name, {})["front" if m.group(2).lower() == "front" else "profile"] = f.name
+        out += [dict(folder=i, name=n, front=v["front"], profile=v["profile"])
+                for n, v in sorted(pairs.items()) if len(v) == 2]
+    return out
+
+
+def find_preset(folder, name):
+    return next((p for p in face_presets() if p["folder"] == folder and p["name"] == name), None)
+
+
+def store_face(job, view, data, ext):
+    """Save a face picture into the job folder as face_<view><ext> (replacing the previous one)."""
+    for old in job.dir.glob(f"face_{view}.*"):
+        old.unlink()
+    dst = job.dir / f"face_{view}{ext}"
+    dst.write_bytes(data)
+    job.face_paths[view] = str(dst)
+    job.add_log(f"face {view} picture {len(data)/1e6:.1f} MB")
 
 
 class Job:
@@ -60,6 +125,7 @@ class Job:
         self.frame_lod = "mid"
         self.faces = None
         self.rest = None
+        self.rest_id = 0  # bumped with every new rest mesh, so the page knows when to rebuild it
         self.scan_scale = None
         self.stats = None
         self.files = []
@@ -76,12 +142,94 @@ class Job:
             return dict(id=self.id, status=self.status, stage=self.stage, step=self.step, total=self.total,
                         log=self.log[-60:], metrics=self.metrics, frame_id=self.frame_id,
                         has_faces=self.faces is not None, has_rest=self.rest is not None,
+                        rest_id=self.rest_id, texture=_texture_stamp(self.dir),
                         can_refine=(self.dir / "fit" / "coarse.npz").exists(),
                         scan_scale=self.scan_scale, stats=self.stats, files=self.files,
                         scan_name=Path(self.scan_path).name, face_views=sorted(self.face_paths))
 
 
 JOBS_BY_ID: dict[str, Job] = {}
+
+
+def _texture_stamp(job_dir: Path):
+    """Id of the baked texture, or None when there is none for the current fit (a later fit makes it stale)."""
+    albedo, pkg = job_dir / "fit" / "albedo.png", job_dir / "fit" / "package.npz"
+    try:
+        stamp = albedo.stat().st_mtime_ns
+        return str(stamp) if stamp >= pkg.stat().st_mtime_ns else None
+    except OSError:
+        return None
+
+
+# ------------------------------------------------------------------ projects (job folders on disk)
+# jobs/<id>/job.json keeps what the folder can't tell by itself: original scan name, last fit settings,
+# final fit stats, whether the face was grafted, last export name / texture size.
+
+def load_meta(d: Path) -> dict:
+    try:
+        return json.loads((d / "job.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_meta(job: Job, **kw):
+    meta = load_meta(job.dir)
+    meta.update(kw)
+    (job.dir / "job.json").write_text(json.dumps(meta, indent=1))
+
+
+def _scan_file(d: Path):
+    return next((f for f in sorted(d.glob("scan.*")) if f.suffix.lower() in ALLOWED_EXT), None)
+
+
+def list_projects():
+    out = []
+    for d in JOBS.iterdir():
+        scan = _scan_file(d) if d.is_dir() else None
+        if scan is None:
+            continue
+        meta = load_meta(d)
+        fit, exp = d / "fit", d / "export"
+        stamps = [p.stat().st_mtime for p in (d, fit, exp, fit / "package.npz") if p.exists()]
+        live = JOBS_BY_ID.get(d.name)
+        out.append(dict(id=d.name, scan_name=meta.get("scan_name", scan.name), modified=max(stamps),
+                        fitted=(fit / "package.npz").exists(), exported=any(exp.glob("*.glb")) if exp.exists() else False,
+                        faces=len(list(d.glob("face_front.*"))) + len(list(d.glob("face_profile.*"))),
+                        name=meta.get("export", {}).get("name"), status=live.status if live else None))
+    return sorted(out, key=lambda p: -p["modified"])
+
+
+def open_job(jid: str) -> Job:
+    """Job for an existing folder: rebuilt from its files (fit result, export, face pictures) unless live."""
+    if jid in JOBS_BY_ID:
+        return JOBS_BY_ID[jid]
+    d = JOBS / jid
+    scan = _scan_file(d) if re.fullmatch(r"\w+", jid) and d.is_dir() else None
+    if scan is None:
+        raise FileNotFoundError(jid)
+    import numpy as np
+    meta = load_meta(d)
+    job = Job(jid, str(scan))
+    for view in ("front", "profile"):
+        f = next(iter(sorted(d.glob(f"face_{view}.*"))), None)
+        if f is not None and f.suffix.lower() in ALLOWED_IMG:
+            job.face_paths[view] = str(f)
+    fit = d / "fit"
+    if (fit / "package.npz").exists():
+        pkg = np.load(fit / "package.npz")
+        job.faces = _soma_faces()
+        job.rest = pkg["mid_verts"].astype(np.float32).tobytes()
+        if "posed_mid" in pkg.files:  # the fit over the scan, as the last live frame showed it
+            job.frame, job.frame_lod, job.frame_id = pkg["posed_mid"].astype(np.float32).tobytes(), "mid", 1
+        if (fit / "params.npz").exists():
+            job.scan_scale = float(np.load(fit / "params.npz")["scan_scale"])
+        job.stats = meta.get("stats")
+        job.face_used = meta.get("face_used", (fit / "face.json").exists())
+        job.status = "done" if (d / "export").exists() and any((d / "export").glob("*.glb")) else "fitted"
+    job.files = _list_files(job)
+    job.add_log(f"opened project {jid} ({meta.get('scan_name', scan.name)})")
+    JOBS_BY_ID[jid] = job
+    return job
 
 
 # ------------------------------------------------------------------ workers
@@ -97,17 +245,21 @@ def read_face(job: Job):
     if out.exists() and out.stat().st_mtime >= newest:
         job.add_log("[face] using cached reading")
         return json.loads(out.read_text())["mhr_head"]
-    out.unlink(missing_ok=True)
     job.stage = "face"
-    run_logged(job, [PY, "-W", "ignore", str(SCRIPTS / "face_reader.py"), front, profile, str(out),
-                     "--work", str(fit_dir)], cwd=str(SCRIPTS))
+    # read into a scratch folder: a failed reading must leave the previous face.json and crops, which the
+    # current fit (and its texture bake) still use
+    with tempfile.TemporaryDirectory(dir=fit_dir) as tmp:
+        run_logged(job, [PY, "-W", "ignore", str(SCRIPTS / "face_reader.py"), front, profile,
+                         str(Path(tmp) / out.name), "--work", tmp], cwd=str(SCRIPTS))
+        for f in Path(tmp).iterdir():
+            f.replace(fit_dir / f.name)
     return json.loads(out.read_text())["mhr_head"]
 
 
 def fit_worker(job: Job, height, quality, smoothness, symmetry, face_detail, remove_internal, detail_only=False,
-               use_face=False):
+               use_face=False, require_face=False):
     job.status = "queued"
-    job.add_log("waiting for GPU..." + (" (detail-only refine)" if detail_only else ""))
+    job.add_log("waiting for GPU..." + (" (face only)" if require_face else " (detail-only refine)" if detail_only else ""))
     with GPU_LOCK:
         job.status = "fitting"
         try:
@@ -118,8 +270,9 @@ def fit_worker(job: Job, height, quality, smoothness, symmetry, face_detail, rem
                 try:
                     face_coeffs = read_face(job)
                 except Exception as e:  # noqa: BLE001 - the body fit goes on without the face
+                    if require_face:
+                        raise RuntimeError(f"face reading failed, the current fit is unchanged: {e}") from e
                     job.add_log(f"[face] reading failed, fitting without it: {e}")
-            job.face_used = face_coeffs is not None
 
             def on_progress(p):
                 with job.lock:
@@ -145,10 +298,13 @@ def fit_worker(job: Job, height, quality, smoothness, symmetry, face_detail, rem
                                    face_coeffs=face_coeffs)
             with job.lock:
                 job.rest = res["rest"].tobytes()
+                job.rest_id += 1
+                job.face_used = face_coeffs is not None  # only once the saved fit really has (or lacks) it
                 job.stats = res["stats"]
                 job.scan_scale = res["scan_scale"]
                 job.status = "fitted"
                 job.files = _list_files(job)
+            save_meta(job, stats=job.stats, face_used=job.face_used)
         except fit_scan.FitStopped:
             job.status = "stopped"
             job.add_log("stopped by user")
@@ -205,25 +361,43 @@ def run_logged(job, cmd, cwd):
         raise RuntimeError(f"{Path(cmd[0]).name} exited with {p.returncode}")
 
 
+def bake_textures(job: Job, tex_res):
+    """albedo / height / detail normals from the scan (+ the face pictures), and the eyeballs."""
+    fit_dir = job.dir / "fit"
+    face_json = fit_dir / "face.json"
+    face = ["--face", str(face_json)] if job.face_used and face_json.exists() else []
+    job.stage = "bake"
+    with GPU_LOCK:
+        run_logged(job, [PY, "-W", "ignore", str(SCRIPTS / "bake_texture.py"), "scan", str(fit_dir),
+                         str(job.scan_path), "--res", str(tex_res)] + face, cwd=str(SCRIPTS))
+    job.stage = "eyes"
+    try:
+        run_logged(job, [PY, "-W", "ignore", str(SCRIPTS / "eyes.py"), str(fit_dir)] + face, cwd=str(SCRIPTS))
+    except Exception as e:  # noqa: BLE001 - go on without eyeballs rather than fail
+        (fit_dir / "eyes.npz").unlink(missing_ok=True)
+        job.add_log(f"[eyes] skipped: {e}")
+
+
+def bake_worker(job: Job, tex_res, status_after):
+    try:
+        job.status = "baking"
+        bake_textures(job, tex_res)
+        job.files = _list_files(job)
+        job.stage = "done"
+        job.status = status_after
+        job.add_log("texture bake finished")
+    except Exception as e:  # noqa: BLE001
+        job.status = "error"
+        job.add_log("ERROR: " + repr(e))
+
+
 def export_worker(job: Job, tex_res, name):
     job.status = "exporting"
     try:
         fit_dir = job.dir / "fit"
         exp_dir = job.dir / "export"
         exp_dir.mkdir(exist_ok=True)
-        job.stage = "bake"
-        run_logged(job, [PY, "-W", "ignore", str(SCRIPTS / "bake_texture.py"), "scan", str(fit_dir),
-                         str(job.scan_path), "--res", str(tex_res)]
-                   + (["--face", str(fit_dir / "face.json")] if job.face_used and (fit_dir / "face.json").exists() else []),
-                   cwd=str(SCRIPTS))
-        job.stage = "eyes"
-        face_json = fit_dir / "face.json"
-        try:
-            run_logged(job, [PY, "-W", "ignore", str(SCRIPTS / "eyes.py"), str(fit_dir)]
-                       + (["--face", str(face_json)] if job.face_used and face_json.exists() else []), cwd=str(SCRIPTS))
-        except Exception as e:  # noqa: BLE001 - export without eyeballs rather than fail
-            (fit_dir / "eyes.npz").unlink(missing_ok=True)
-            job.add_log(f"[eyes] skipped: {e}")
+        bake_textures(job, tex_res)
         job.stage = "blender"
         if not Path(BLENDER).exists():
             raise RuntimeError(f"Blender not found at {BLENDER} (set BLENDER env var)")
@@ -253,6 +427,55 @@ def _list_files(job):
 
 
 # ------------------------------------------------------------------ HTTP
+
+# ---------------------------------------------------------------- demo clip preview on the fitted rest mesh
+_ANIM_CACHE = {}
+
+
+def anim_names():
+    from anim_bvh import ANIM_DIR, CLIPS
+    found = sorted(p.stem for p in ANIM_DIR.glob("*.bvh")) if ANIM_DIR.exists() else []
+    return [c for c in CLIPS if c in found] + [c for c in found if c not in CLIPS]
+
+
+def _cached(key, path, make):
+    stamp = path.stat().st_mtime_ns  # a refit / refine rewrites the package
+    hit = _ANIM_CACHE.get(key)
+    if hit is None or hit[0] != stamp:
+        hit = _ANIM_CACHE[key] = (stamp, make())
+    return hit[1]
+
+
+def skin_data(pkg_path):
+    """mid rest verts f32 (V,3) + top-4 weights f32 (V,4) + joint ids u16 (V,4), concatenated."""
+    import numpy as np
+
+    def make():
+        pkg = np.load(pkg_path)
+        W = pkg["mid_weights"]
+        idx = np.argsort(-W, axis=1)[:, :4]
+        w = np.take_along_axis(W, idx, 1)
+        w /= w.sum(1, keepdims=True) + 1e-12
+        v = pkg["mid_verts"]
+        body = (v.astype("<f4").tobytes() + w.astype("<f4").tobytes() + idx.astype("<u2").tobytes())
+        return body, len(v)
+    return _cached(("skin", str(pkg_path)), pkg_path, make)
+
+
+def anim_data(pkg_path, clip):
+    """Per-frame skinning matrices (F,J,3,4) f32 row-major: joint world @ inverse bind."""
+    import numpy as np
+    from anim_bvh import ANIM_DIR, clip_world
+
+    def make():
+        pkg = np.load(pkg_path)
+        names = [str(n) for n in pkg["joint_names"]]
+        bw = pkg["bind_world"].astype(np.float64)
+        W, fps = clip_world(ANIM_DIR / f"{clip}.bvh", bw, names, in_place=(clip == "walk"))
+        S = W @ np.linalg.inv(bw)[None]
+        return S[:, :, :3, :].astype("<f4").tobytes(), fps, len(names)
+    return _cached(("anim", str(pkg_path), clip), pkg_path, make)
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):  # quiet polling
@@ -292,8 +515,33 @@ class Handler(BaseHTTPRequestHandler):
         if p.startswith("/static/"):
             f = (WEB / p[len("/static/"):]).resolve()
             if WEB in f.parents and f.exists():
-                return self._send(200, f.read_bytes(), mimetypes.guess_type(f.name)[0] or "application/octet-stream")
+                # the Windows registry can map .js to text/plain, which browsers refuse for modules
+                ctype = "text/javascript" if f.suffix == ".js" else mimetypes.guess_type(f.name)[0]
+                return self._send(200, f.read_bytes(), ctype or "application/octet-stream")
             return self._send(404, {"error": "not found"})
+        if p == "/api/anims":
+            return self._send(200, {"clips": anim_names()})
+        if p == "/api/hairs":
+            import hair
+            return self._send(200, {"hairs": [{"name": n, "chains": e["chains"] is not None}
+                                              for n, e in hair.list_hairs().items()]})
+        if p == "/api/projects":
+            return self._send(200, {"projects": list_projects()})
+        if p == "/api/face-presets":
+            presets = face_presets()
+            return self._send(200, {"presets": presets, "folders": [
+                dict(path=f, default=i == 0, exists=Path(f).is_dir(), count=sum(p["folder"] == i for p in presets))
+                for i, f in enumerate(face_folders())]})
+        if p == "/api/face-presets/img":
+            q = parse_qs(u.query)
+            try:
+                folder, file = int(q.get("folder", ["-1"])[0]), q.get("file", [""])[0]
+            except ValueError:
+                return self._send(400, {"error": "bad folder"})
+            if not any(p["folder"] == folder and file in (p["front"], p["profile"]) for p in face_presets()):
+                return self._send(404, {"error": "not found"})
+            f = Path(face_folders()[folder]) / file
+            return self._send(200, f.read_bytes(), mimetypes.guess_type(f.name)[0] or "application/octet-stream")
         m = re.fullmatch(r"/api/jobs/([\w-]+)(?:/(\w+))?(?:/(.+))?", p)
         if not m:
             return self._send(404, {"error": "not found"})
@@ -319,6 +567,28 @@ class Handler(BaseHTTPRequestHandler):
             if job.rest is None:
                 return self._send(204)
             return self._send(200, job.rest, "application/octet-stream")
+        if what in ("skin", "anim"):
+            pkg_path = job.dir / "fit" / "package.npz"
+            if not pkg_path.exists():
+                return self._send(204)
+            if what == "skin":
+                body, v = skin_data(pkg_path)
+                return self._send(200, body, "application/octet-stream",
+                                  {"X-Verts": str(v), "Access-Control-Expose-Headers": "X-Verts"})
+            clip = m.group(3) or ""
+            if clip not in anim_names():
+                return self._send(404, {"error": "unknown clip"})
+            body, fps, nj = anim_data(pkg_path, clip)
+            return self._send(200, body, "application/octet-stream",
+                              {"X-Fps": str(fps), "X-Joints": str(nj), "Access-Control-Expose-Headers": "X-Fps, X-Joints"})
+        if what == "textured":
+            pkg_path = job.dir / "fit" / "package.npz"
+            if not pkg_path.exists():
+                return self._send(204)
+            import preview
+            return self._send(200, preview.textured_mesh(pkg_path), "application/octet-stream")
+        if what == "hair":
+            return self._get_hair(job, unquote(m.group(3) or ""), parse_qs(u.query))
         if what == "scan":
             return self._send(200, Path(job.scan_path).read_bytes(), "application/octet-stream")
         if what == "file" and m.group(3):
@@ -330,6 +600,26 @@ class Handler(BaseHTTPRequestHandler):
             hdr = {"Content-Disposition": f'attachment; filename="{f.name}"'} if dl else {}
             return self._send(200, f.read_bytes(), mimetypes.guess_type(f.name)[0] or "application/octet-stream", hdr)
         return self._send(404, {"error": "not found"})
+
+    def _get_hair(self, job, name, query):
+        import numpy as np
+        import hair
+        pkg_path = job.dir / "fit" / "package.npz"
+        if not pkg_path.exists():
+            return self._send(204)
+        if name not in hair.list_hairs():
+            return self._send(404, {"error": "unknown hair"})
+
+        def num(key, default, limit):
+            return min(max(float(query.get(key, [default])[0]), -limit), limit)
+        try:
+            body = hair.build(name, pkg_path, np.frombuffer(_soma_faces()["mid"], np.int32),
+                              size=max(num("size", 1.0, 1.5), 0.6), up=num("up", 0.0, 0.1),
+                              forward=num("forward", 0.0, 0.1), collide=query.get("collide", ["1"])[0] == "1")
+        except Exception as e:  # noqa: BLE001 - a malformed download must show up in the page, not drop the socket
+            traceback.print_exc()
+            return self._send(500, {"error": f"{type(e).__name__}: {e}"})
+        return self._send(200, body, "application/octet-stream")
 
     def _put_face(self, jid, query):
         job = self._job(jid)
@@ -345,16 +635,47 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         if not 0 < n <= MAX_IMG_BYTES:
             return self._send(400, {"error": "empty or too large image"})
-        if job.status in ("queued", "fitting", "exporting"):
+        if job.status in BUSY:
             return self._send(409, {"error": "busy"})
-        data = self.rfile.read(n)
-        for old in job.dir.glob(f"face_{view}.*"):
-            old.unlink()
-        dst = job.dir / f"face_{view}{ext}"
-        dst.write_bytes(data)
-        job.face_paths[view] = str(dst)
-        job.add_log(f"face {view} picture {len(data)/1e6:.1f} MB")
+        store_face(job, view, self.rfile.read(n), ext)
         return self._send(200, job.to_json())
+
+    def _post_face_preset(self, jid):
+        job = self._job(jid)
+        if job is None:
+            return
+        body = self._json_body()
+        try:
+            preset = find_preset(int(body.get("folder", -1)), str(body.get("name", "")))
+        except (TypeError, ValueError):
+            preset = None
+        if preset is None:
+            return self._send(404, {"error": "unknown preset"})
+        if job.status in BUSY:
+            return self._send(409, {"error": "busy"})
+        folder = Path(face_folders()[preset["folder"]])
+        for view in ("front", "profile"):
+            f = folder / preset[view]
+            store_face(job, view, f.read_bytes(), f.suffix.lower())
+        job.add_log(f"face preset {preset['name']}")
+        return self._send(200, job.to_json())
+
+    def _post_face_folder(self):
+        body = self._json_body()
+        path = str(body.get("path", "")).strip().strip('"')
+        folders = face_folders()
+        if body.get("remove"):
+            if path not in folders[1:]:
+                return self._send(404, {"error": "not an added folder"})
+            folders.remove(path)
+        else:
+            if not path or not Path(path).is_dir():
+                return self._send(400, {"error": f"not a folder: {path}"})
+            path = str(Path(path).resolve())
+            if path not in folders:
+                folders.append(path)
+        save_face_folders(folders)
+        return self._send(200, {"folders": folders})
 
     def do_PUT(self):
         u = urlparse(self.path)
@@ -382,39 +703,69 @@ class Handler(BaseHTTPRequestHandler):
                 remaining -= len(chunk)
         JOBS_BY_ID[jid] = Job(jid, str(dst))
         JOBS_BY_ID[jid].add_log(f"uploaded {name} ({n/1e6:.1f} MB)")
+        save_meta(JOBS_BY_ID[jid], scan_name=Path(name).name)
         return self._send(200, {"id": jid})
 
     def do_POST(self):
-        m = re.fullmatch(r"/api/jobs/([\w-]+)/(fit|refine|stop|export)", urlparse(self.path).path)
+        path = urlparse(self.path).path
+        if path == "/api/face-folders":
+            return self._post_face_folder()
+        m = re.fullmatch(r"/api/jobs/([\w-]+)/face-preset", path)
+        if m:
+            return self._post_face_preset(m.group(1))
+        m = re.fullmatch(r"/api/jobs/([\w-]+)/(fit|refine|face|stop|bake|export|open)", urlparse(self.path).path)
         if not m:
             return self._send(404, {"error": "not found"})
+        if m.group(2) == "open":
+            try:
+                job = open_job(m.group(1))
+            except FileNotFoundError:
+                return self._send(404, {"error": "no such project"})
+            return self._send(200, dict(job.to_json(), meta=load_meta(job.dir)))
         job = self._job(m.group(1))
         if job is None:
             return
         body = self._json_body()
         action = m.group(2)
-        if action in ("fit", "refine"):
-            if job.status in ("queued", "fitting", "exporting"):
+        if action in ("fit", "refine", "face"):
+            if job.status in BUSY:
                 return self._send(409, {"error": "busy"})
-            detail_only = action == "refine"
+            detail_only, face_only = action != "fit", action == "face"
             if detail_only and not (job.dir / "fit" / "coarse.npz").exists():
                 return self._send(409, {"error": "run a full fit first"})
+            if face_only:
+                if len(job.face_paths) != 2:
+                    return self._send(409, {"error": "add a front and a profile picture first"})
+                # height and internal-face removal belong to the saved body fit, whatever the form says now
+                saved = load_meta(job.dir).get("fit_params", {})
+                body.update({k: saved[k] for k in ("height", "quality", "remove_internal") if k in saved},
+                            use_face=True)
+            else:
+                job.rest = None  # a face-only run keeps the current mesh until it has a new one
+                job.stats = None
             job.stop = False
-            job.rest = None
-            job.stats = None
+            job.status = "queued"
+            save_meta(job, fit_params=body)
             threading.Thread(target=fit_worker, daemon=True, args=(
                 job, float(body.get("height", 1.70)), float(body.get("quality", 1.0)),
                 float(body.get("smoothness", 1.0)), float(body.get("symmetry", 0.5)),
                 float(body.get("face_detail", 0.3)), bool(body.get("remove_internal", True)),
-                detail_only, bool(body.get("use_face", False)))).start()
+                detail_only, bool(body.get("use_face", False)), face_only)).start()
         elif action == "stop":
             job.stop = True
-        elif action == "export":
-            if job.status not in ("fitted", "done", "error") or not (job.dir / "fit" / "package.npz").exists():
-                return self._send(409, {"error": "run a fit first"})
-            name = re.sub(r"[^\w-]", "_", body.get("name") or "Character")[:40] or "Character"
-            threading.Thread(target=export_worker, daemon=True,
-                             args=(job, int(body.get("tex_res", 2048)), name)).start()
+        elif action in ("bake", "export"):
+            if job.status in BUSY or not (job.dir / "fit" / "package.npz").exists():
+                return self._send(409, {"error": "busy" if job.status in BUSY else "run a fit first"})
+            tex_res = int(body.get("tex_res", 2048))
+            if action == "bake":
+                after = "done" if job.status == "done" else "fitted"
+                job.status = "queued"
+                threading.Thread(target=bake_worker, daemon=True, args=(job, tex_res, after)).start()
+            else:
+                name = re.sub(r"[^\w-]", "_", body.get("name") or "Character")[:40] or "Character"
+                save_meta(job, export=dict(name=name, tex_res=tex_res))
+                job.status = "queued"
+                threading.Thread(target=export_worker, daemon=True, args=(job, tex_res, name)).start()
         return self._send(200, job.to_json())
 
 

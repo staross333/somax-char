@@ -273,7 +273,6 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=1.0, symmetry=0
     emit("save", "writing results")
     with torch.no_grad():
         fit.offsets.copy_(D)
-        fit.free = torch.ones_like(fit.free)  # D already contains the freedom mask
         rest = fit.rest(lod="mid", identity="cached", offsets=D).cpu().numpy()
     vC = posed.cpu().numpy()
     faces = fit.faces.cpu().numpy()

@@ -56,6 +56,17 @@ def iris_colour(face_json):
             + (t[:, i0 + 1, j0] * (1 - fj) + t[:, i0 + 1, j0 + 1] * fj) * fi)
 
 
+def inner_wall(v, fvi, fvc, c):
+    """Vertices whose (area-weighted) normal points towards the centre c."""
+    starts = np.concatenate([[0], np.cumsum(fvc)[:-1]])
+    n = np.zeros_like(v)
+    for s, k in zip(starts, fvc):
+        f = fvi[s:s + k]
+        fn = sum(np.cross(v[f[i]] - v[f[0]], v[f[i + 1]] - v[f[0]]) for i in range(1, k - 1))
+        n[f] += fn
+    return (n * (v - c)).sum(1) < 0
+
+
 def mesh(stage, name):
     m = UsdGeom.Mesh(next(p for p in stage.Traverse() if p.GetName() == name))
     return (np.array(m.GetPointsAttr().Get(), np.float64), np.array(m.GetFaceVertexIndicesAttr().Get(), np.int32),
@@ -90,6 +101,9 @@ def main():
         k_pupil = np.clip((11 - ang) / 2, 0, 1)[:, None]
         col = SCLERA * (1 - k_iris) + iris * k_iris
         col = col * (1 - k_pupil) + PUPIL * k_pupil
+        # The choroid is a double-walled cup open at the pupil: through the opening one sees its inner wall,
+        # which must be dark (coloured by angle it was sclera: a light disc in the pupil)
+        col[inner_wall(v, fvi, fvc, c)] = PUPIL
         out.update({f"{side}_verts": v_t.astype(np.float32), f"{side}_fvi": fvi, f"{side}_fvc": fvc,
                     f"{side}_col": col.astype(np.float32)})
         print(f"{side} eye: scale {s:.4f}, socket fit {resid.mean()*1000:.2f} mm mean ({len(ids)} socket verts)")

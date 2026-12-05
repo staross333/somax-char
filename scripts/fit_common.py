@@ -308,6 +308,17 @@ def _lod_rigs_and_maps(layer):
     return _RIG_CACHE["rigs"], _RIG_CACHE["maps"], _RIG_CACHE["weights"]
 
 
+def _similarity_np(a, b):
+    """s, R, t minimising |s R a + t - b|^2 (Umeyama)."""
+    ma, mb = a.mean(0), b.mean(0)
+    A, B = a - ma, b - mb
+    U, S, Vt = np.linalg.svd(B.T @ A)
+    d = np.array([1.0, 1.0, np.sign(np.linalg.det(U @ Vt))])
+    R = U @ np.diag(d) @ Vt
+    s = (S * d).sum() / max((A ** 2).sum(), 1e-12)
+    return s, R, mb - s * R @ ma
+
+
 def build_package(fit: SomaFit, out_path: Path, symmetric=False, extra=None, rest=None):
     """Write an NPZ with skeleton + 3 LOD meshes (rest pose), UVs, skin weights."""
     L = fit.layer
@@ -316,11 +327,33 @@ def build_package(fit: SomaFit, out_path: Path, symmetric=False, extra=None, res
         if rest is None:
             rest = fit.rest(use_offsets=True, symmetric=symmetric).cpu().numpy()
     view = L.public_rig_view()
-    bind_world = view.bind_transforms_world[0].cpu().numpy() if view.bind_transforms_world.ndim == 4 \
-        else view.bind_transforms_world.cpu().numpy()
+    bind_world = (view.bind_transforms_world[0].cpu().numpy() if view.bind_transforms_world.ndim == 4
+                  else view.bind_transforms_world.cpu().numpy()).copy()
     parents = view.joint_parent_ids.cpu().numpy()
     names = list(view.joint_names)
     t2p = view.target_to_public_joint_indices.cpu().numpy()
+    # Sync eye/head-end bind pivots with the final rest mesh (graft_head + detail_solve move them
+    # independently of SOMA's body-fit betas/scales).
+    rd = L._mid_rig_data
+    tmpl = rd["bind_shape"].astype(np.float64)
+    tmpl_bw = rd["bind_pose_world"].astype(np.float64)
+    tmpl_names = list(rd["joint_names"])
+    bags = rd["segment_eye_bags"]
+    rest64 = rest.astype(np.float64)
+    for side, sign in (("Left", 1), ("Right", -1)):
+        ids = bags[tmpl[bags, 0] * sign > 0]
+        s, R, t = _similarity_np(tmpl[ids], rest64[ids])
+        ti, pi = tmpl_names.index(f"{side}Eye"), names.index(f"{side}Eye")
+        bind_world[pi, :3, 3] = (s * (R @ tmpl_bw[ti, :3, 3]) + t).astype(np.float32)
+        bind_world[pi, :3, :3] = (R @ tmpl_bw[ti, :3, :3]).astype(np.float32)
+    hsel = (fit.head_mask().detach().cpu().numpy() > 0.9) & fit.data_mask.cpu().numpy()
+    if hsel.sum() > 20:
+        s, R, t = _similarity_np(tmpl[hsel], rest64[hsel])
+        for jn in ("HeadEnd", "Jaw"):
+            if jn in tmpl_names and jn in names:
+                ti, pi = tmpl_names.index(jn), names.index(jn)
+                bind_world[pi, :3, 3] = (s * (R @ tmpl_bw[ti, :3, 3]) + t).astype(np.float32)
+                bind_world[pi, :3, :3] = (R @ tmpl_bw[ti, :3, :3]).astype(np.float32)
     rigs, maps, weights = _lod_rigs_and_maps(L)
     # mid_free: 1 where the surface follows the data, 0 on hands / inner mouth+eyes (bakers fade detail there)
     pkg = dict(joint_names=np.array(names), parents=parents, bind_world=bind_world,

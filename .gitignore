@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# External dependencies and models (SOMA-X, frommhr, HairDeck): installed separately, see NOTICE
+ext/
+
+# Generated: projects, renders and diagnostics
+jobs/
+out/
+
+# Local data: scans, models, downloaded animations (BONES-SEED terms), hair assets.
+# Only the face presets are part of the repository.
+data/*
+!data/Faces/
+data/Faces/*.lnk
+data/face_folders.json
+
+# Screenshots and stray files in the root
+/*.png
+/*.PNG
+/\[data-v=matcap\]

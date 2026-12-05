@@ -214,18 +214,92 @@ if eyes_path.exists():
         ob.vertex_groups.new(name=f"{side}Eye").add(list(range(len(v))), 1.0, "REPLACE")
         print(f"{side} eye: {len(v)} verts")
 
+# ---------------------------------------------------------------- demo animations (data/anims/*.bvh, BONES-SEED)
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from anim_bvh import ANIM_DIR, CLIPS, clip_world  # noqa: E402
+
+
+def _fcurves_for(action, arm):
+    """F-curve collection of `action` for `arm`: layered actions (Blender 4.4+) or legacy ones."""
+    if hasattr(action, "layers"):
+        slot = action.slots.new(id_type="OBJECT", name=arm.name)
+        strip = action.layers.new("Layer").strips.new(type="KEYFRAME")
+        return strip.channelbag(slot, ensure=True).fcurves, slot
+    return action.fcurves, None
+
+
+def add_clip(arm, clip, frame_start):
+    """Bake one clip as an action on the armature's bones; returns (action, slot, frame count)."""
+    W, fps = clip_world(ANIM_DIR / f"{clip}.bvh", bind, names, in_place=(clip == "walk"))
+    F = len(W)
+    # deformation of each joint in Blender space, then pose-bone basis = rest^-1 parentM^-1 M rest
+    M = np.einsum("ij,fnjk,nkl,lm->fnim", C4, W, np.linalg.inv(bind), C4.T)
+    rest = np.array([np.array(b.matrix_local) for b in arm.data.bones])  # (J,4,4) armature space
+    order = [arm.data.bones.find(n) for n in names]
+    rest = rest[order]
+    Mp = np.stack([M[:, parents[i]] if parents[i] != i and parents[i] >= 0 else np.broadcast_to(np.eye(4), (F, 4, 4))
+                   for i in range(len(names))], 1)
+    basis = np.linalg.inv(rest)[None] @ np.linalg.inv(Mp) @ M @ rest[None]
+    act = bpy.data.actions.new(f"{name}_{clip}")
+    act.use_fake_user = True
+    fcs, slot = _fcurves_for(act, arm)
+    frames = frame_start + np.arange(F, dtype=np.float32)
+    for i, n in enumerate(names):
+        loc = basis[:, i, :3, 3]
+        quat = np.array([Matrix(b[:3, :3].tolist()).to_quaternion()[:] for b in basis[:, i]])
+        quat[1:] *= np.where((quat[1:] * quat[:-1]).sum(1) < 0, -1, 1)[:, None].cumprod(0)  # continuity
+        pb = f'pose.bones["{n}"]'
+        for path, vals in (("location", loc), ("rotation_quaternion", quat)):
+            if path == "location" and n not in ("Root", "Hips") and np.abs(vals).max() < 1e-5:
+                continue
+            for k in range(vals.shape[1]):
+                fc = fcs.new(f"{pb}.{path}", index=k, action_group=n) if slot is None else fcs.new(f"{pb}.{path}", index=k)
+                fc.keyframe_points.add(F)
+                fc.keyframe_points.foreach_set("co", np.stack([frames, vals[:, k]], 1).astype(np.float32).ravel())
+                fc.keyframe_points.foreach_set("interpolation", np.full(F, 1, np.int32))  # LINEAR
+                fc.update()
+    return act, slot, F, fps
+
+
+anim_clips = [c for c in CLIPS if (ANIM_DIR / f"{c}.bvh").exists()]
+if anim_clips:
+    for pbone in arm_obj.pose.bones:
+        pbone.rotation_mode = "QUATERNION"
+    ad = arm_obj.animation_data_create()
+    start = 1
+    for clip in anim_clips:
+        act, slot, F, fps = add_clip(arm_obj, clip, start)
+        tr = ad.nla_tracks.new()
+        tr.name = clip
+        st = tr.strips.new(clip, start, act)
+        st.extrapolation = "NOTHING"  # default HOLD would freeze upper tracks over the others' frames
+        if slot is not None and hasattr(st, "action_slot"):
+            st.action_slot = slot
+        print(f"anim {clip}: {F} frames @ {fps} fps, frames {start}-{start + F - 1}")
+        start += F + 10
+    scene.render.fps = fps
+    scene.frame_start, scene.frame_end = 1, start - 11
+
 blend_path = out_dir / f"{name}.blend"
 bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
 bpy.ops.export_scene.fbx(
     filepath=str(fbx_path), use_selection=False, object_types={"ARMATURE", "MESH"},
-    add_leaf_bones=False, bake_anim=False, path_mode="COPY", embed_textures=True,
+    add_leaf_bones=False, bake_anim=bool(anim_clips), bake_anim_use_nla_strips=True,
+    bake_anim_use_all_actions=False, bake_anim_force_startend_keying=True, bake_anim_simplify_factor=0.0,
+    path_mode="COPY", embed_textures=True,
     mesh_smooth_type="FACE", use_armature_deform_only=False, primary_bone_axis="Y",
     secondary_bone_axis="X", axis_forward="-Z", axis_up="Y",
 )
 print("exported", fbx_path)
 glb_path = str(Path(fbx_path).with_suffix(".glb"))
 try:
-    bpy.ops.export_scene.gltf(filepath=glb_path, export_format="GLB")
+    try:  # each NLA track (idle / walk / dance) -> one named glTF animation
+        bpy.ops.export_scene.gltf(filepath=glb_path, export_format="GLB", export_animations=True,
+                                  export_animation_mode="NLA_TRACKS", export_force_sampling=True,
+                                  export_anim_slide_to_zero=True)
+    except TypeError as e:  # option names differ between exporter versions
+        print("glTF animation options:", e)
+        bpy.ops.export_scene.gltf(filepath=glb_path, export_format="GLB")
     print("exported", glb_path)
 except Exception as e:  # keep FBX even if glTF export options differ between versions
     print("glTF export failed:", e)
@@ -238,6 +312,7 @@ if verify:
     arm = next(o for o in scene.objects if o.type == "ARMATURE")
     meshes = sorted([o for o in scene.objects if o.type == "MESH"], key=lambda o: o.name)
     print("reimported:", arm.name, [(m.name, len(m.data.vertices), len(m.vertex_groups)) for m in meshes])
+    arm.animation_data_clear()  # the manual test pose below, not the baked clips
     # pose
     bpy.context.view_layer.objects.active = arm
     bpy.ops.object.mode_set(mode="POSE")

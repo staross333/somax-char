@@ -17,6 +17,10 @@
   input[type=range] { width:140px; }
   button { background:var(--acc); color:white; border:0; border-radius:4px; padding:7px 12px; cursor:pointer; font-weight:600; }
   button.sec { background:#3a3f4a; }
+  .row[title] > label { cursor:help; }
+  .row[title] > label:first-child:hover { color:var(--fg); }
+  #fitbuttons { gap:6px; }
+  #fitbuttons button { padding:7px 9px; white-space:nowrap; }
   button:disabled { opacity:.4; cursor:default; }
   #drop { border:1.5px dashed var(--line); border-radius:6px; padding:16px; text-align:center; color:var(--mut); cursor:pointer; }
   #drop.hover { border-color:var(--acc); color:var(--fg); }
@@ -30,13 +34,53 @@
   .seg button { flex:1; background:transparent; color:var(--mut); border-radius:0; font-weight:500; padding:5px 4px; }
   .seg button.on { background:#3a3f4a; color:var(--fg); }
   #hud { position:absolute; left:12px; top:10px; color:var(--mut); font-size:12px; pointer-events:none; }
-  #legend { position:absolute; right:12px; top:10px; font-size:12px; color:var(--mut); }
+  #legend { position:absolute; right:12px; top:44px; font-size:12px; color:var(--mut); pointer-events:none; }
   #legend span { display:inline-block; width:10px; height:10px; border-radius:2px; margin:0 4px 0 10px; vertical-align:-1px; }
+  /* viewport header (Blender-like): icon toggles, each with an optional ▾ popover */
+  #vpbar { position:absolute; right:10px; top:8px; display:flex; gap:6px; z-index:5; user-select:none; }
+  .vwrap { position:relative; }
+  .vgrp { display:flex; background:#1b1d22e8; border:1px solid var(--line); border-radius:5px; overflow:hidden; }
+  .vgrp > button { background:transparent; color:#b8bec9; border-radius:0; padding:5px 7px; font-weight:500; display:flex; align-items:center; gap:3px; }
+  .vgrp > button + button { border-left:1px solid #2a2e36; }
+  .vgrp > button:hover { background:#2e323b; color:var(--fg); }
+  .vgrp > button.on { background:#3d6fd6; color:#fff; }
+  .vgrp > button.caret { padding:5px 4px; }
+  .vgrp > button.caret.open { background:#2e323b; color:var(--fg); }
+  .vgrp svg { width:18px; height:18px; display:block; }
+  .vgrp svg.cv { width:9px; height:9px; }
+  .pop { position:absolute; top:calc(100% + 5px); right:0; width:250px; background:#1f2229f5; border:1px solid var(--line); border-radius:6px; padding:6px 10px 10px; box-shadow:0 8px 24px #000a; display:none; }
+  .pop.open { display:block; }
+  .pop h3 { font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--mut); margin:8px 0 5px; font-weight:600; }
+  .pop .row { margin:5px 0; }
+  .pop .seg button { font-size:12px; }
+  .pop input[type=range] { width:120px; }
+  .menu button { display:flex; width:100%; justify-content:space-between; background:transparent; color:var(--fg); font-weight:400; padding:4px 6px; border-radius:3px; }
+  .menu button:hover { background:#3d6fd6; }
+  kbd { font:11px Consolas, monospace; color:var(--mut); }
+  .menu button:hover kbd { color:#dfe6ff; }
+  /* face picture chooser */
+  #facemodal { position:fixed; inset:0; background:#000a; display:flex; align-items:center; justify-content:center; z-index:50; }
+  #facemodal[hidden] { display:none; }
+  #facemodal .mbox { width:min(900px, 92vw); max-height:88vh; display:flex; flex-direction:column; background:var(--panel); border:1px solid var(--line); border-radius:8px; box-shadow:0 12px 40px #000c; }
+  #facemodal .mhead { display:flex; gap:8px; align-items:center; padding:10px 12px; border-bottom:1px solid var(--line); }
+  #facemodal .mhead .seg { width:240px; }
+  #facemodal .mbody { padding:12px; overflow-y:auto; }
+  #facemodal h3 { font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--mut); margin:14px 0 6px; font-weight:600; }
+  #presetgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(130px, 1fr)); gap:10px; }
+  #presetgrid .card { background:#14161a; border:2px solid transparent; border-radius:6px; overflow:hidden; cursor:pointer; padding:0; color:var(--fg); font-weight:400; text-align:left; }
+  #presetgrid .card:hover { border-color:#3d6fd6; }
+  #presetgrid .card.on { border-color:var(--acc); }
+  #presetgrid .card img { display:block; width:100%; aspect-ratio:3/4; object-fit:cover; background:#0e0f12; }
+  #presetgrid .card span { display:block; padding:4px 6px; font-size:11px; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  #facefolders .row { margin:3px 0; font-family:Consolas, monospace; font-size:12px; }
+  #facefolders .row span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #facefolders button { padding:2px 8px; }
+  input[type=color] { width:34px; height:22px; padding:0 2px; border:1px solid var(--line); background:#14161a; border-radius:3px; }
 </style>
 <script type="importmap">
 { "imports": {
-  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  "three": "/static/vendor/three/build/three.module.js",
+  "three/addons/": "/static/vendor/three/examples/jsm/"
 } }
 </script>
 </head>
@@ -45,48 +89,137 @@
   <h1>SOMA Scan Fit</h1>
 
   <h2>1 · Scan</h2>
-  <div id="drop">Drop a scan here or click<br><small>.glb · .obj · .ply · .stl — Y-up, facing +Z</small></div>
+  <div id="drop" title="Upload a 3D scan or sculpt of one person. It starts a new project. It must be Y-up and face +Z; its size doesn't matter (it is scaled to Height).">Drop a scan here or click<br><small>.glb · .obj · .ply · .stl — Y-up, facing +Z</small></div>
   <input id="file" type="file" accept=".glb,.obj,.ply,.stl" hidden>
+  <div class="row" title="Reopen a job folder (jobs/<id>): scan, face pictures, fit result, settings and export come back as they were"><select id="projects" style="flex:1;width:auto;min-width:0"><option value="">or open a previous project…</option></select><button id="openbtn" class="sec" disabled>Open</button></div>
   <div class="bar"><div id="upbar"></div></div>
   <div id="scaninfo" style="color:var(--mut)"></div>
 
   <h2>2 · Fit</h2>
-  <div class="row"><label>Height (m)</label><input id="height" type="number" step="0.01" value="1.70"></div>
-  <div class="row"><label>Quality</label>
+  <div class="row" title="Real height of the person. The scan is scaled so that its total height (top to bottom, hair and shoes included) matches this. After changing it, use Run fit."><label>Height (m)</label><input id="height" type="number" step="0.01" value="1.70"></div>
+  <div class="row" title="How many optimisation steps the body fit (pose and shape) may take. Each stage still stops early once it stops improving. Only affects Run fit, not Refine detail or Fit face."><label>Quality</label>
     <select id="quality"><option value="0.4">Fast</option><option value="1" selected>Normal</option><option value="1.6">High</option></select></div>
-  <div class="row"><label>Detail smoothness <b id="smv">1.00</b></label><input id="smooth" type="range" min="-2" max="2" step="0.1" value="0"></div>
-  <div class="row"><label>Symmetry <b id="syv">0.50</b></label><input id="sym" type="range" min="0" max="1" step="0.05" value="0.5"></div>
-  <div class="row"><label>Face detail <b id="fdv">0.30</b></label><input id="facedet" type="range" min="0" max="1" step="0.05" value="0.3"></div>
-  <div class="row"><label>Ignore internal geometry</label><input id="noint" type="checkbox" checked></div>
-  <div class="row" title="Front + left profile pictures of the person (head or full body, plain backdrop, ideally bald). The head shape is read from them (frommhr) and put on the fitted body before the detail stage."><label>Face from images</label><input id="useface" type="checkbox" disabled><button id="facebtn-front" class="sec facebtn" disabled>Front…</button><button id="facebtn-profile" class="sec facebtn" disabled>Profile…</button></div>
-  <input id="facefile" type="file" accept=".png,.jpg,.jpeg,.webp" hidden>
+  <div class="row" title="How smooth the fine surface detail is. Higher: smoother, less noise but softer shapes. Lower: follows the scan more closely, including its bumps. Apply with Refine detail."><label>Detail smoothness <b id="smv">1.00</b></label><input id="smooth" type="range" min="-2" max="2" step="0.1" value="0"></div>
+  <div class="row" title="How strongly the fine detail is made the same on the left and right. 0: each side follows the scan on its own. Higher: more mirrored. It doesn't change the pose. Apply with Refine detail."><label>Symmetry <b id="syv">0.50</b></label><input id="sym" type="range" min="0" max="1" step="0.05" value="0.5"></div>
+  <div class="row" title="How much the head may take its shape from the scan. 0: stay close to the body model's head, or to the head read from the face pictures. 1: follow the scan as freely as the rest of the body. Keep it at 0 to preserve a face from pictures. Apply with Refine detail."><label>Face detail <b id="fdv">0.30</b></label><input id="facedet" type="range" min="0" max="1" step="0.05" value="0.3"></div>
+  <div class="row" title="Skip scan surfaces that can't be seen from outside, such as a body modelled under clothes or inner shells, so the fit follows the outer surface. After changing it, use Run fit."><label>Ignore internal geometry</label><input id="noint" type="checkbox" checked></div>
+  <div class="row" title="Front + left profile pictures of the person (head or full body, plain backdrop, ideally bald). The head shape is read from them (frommhr) and put on the fitted body before the detail stage."><label>Face from images</label><input id="useface" type="checkbox" disabled><button id="facebtn" class="sec facebtn" disabled>Choose face…</button></div>
   <div id="faceinfo" style="color:var(--mut)"></div>
-  <div class="row"><button id="runbtn" disabled>Run fit</button><button id="refbtn" class="sec" disabled title="Re-run only the detail stage with the current smoothness / symmetry / face sliders (seconds)">Refine detail</button><button id="stopbtn" class="sec" disabled>Stop</button></div>
+  <div class="row" id="fitbuttons"><button id="runbtn" disabled title="The full fit: pose, body shape, then fine detail, using all the settings above">Run fit</button><button id="refbtn" class="sec" disabled title="Keep the pose and body shape, and redo only the fine detail with the current Detail smoothness, Symmetry and Face detail (a few seconds). Needs a previous Run fit.">Refine detail</button><button id="facefitbtn" class="sec" disabled title="Put the head read from the front + profile pictures on the saved body fit (seconds, plus ~10 s to read new pictures). The body fit is reused; the detail stage re-runs with the current sliders. If the pictures can't be read, nothing changes.">Fit face</button><button id="stopbtn" class="sec" disabled title="Cancel the fit that is running">Stop</button></div>
   <div class="bar"><div id="fitbar"></div></div>
   <div id="status">No scan loaded</div>
-  <div id="metrics"></div>
+  <div id="metrics" title="Distance between the fitted mesh and the scan; lower is closer. While fitting: fit→scan is measured from the body to the scan, scan→fit the other way. At the end: the average (mean), and the distance that 95% of the checked points are within (p95). A close fit doesn't guarantee a good likeness."></div>
 
   <h2>3 · View</h2>
   <div class="seg" id="mode">
-    <button data-m="fit" class="on">Fit over scan</button><button data-m="rest">Rest (A-pose)</button><button data-m="final">Exported</button>
+    <button data-m="fit" class="on" title="The fitted body in the scan's pose, drawn over the scan, to judge how close it is">Fit over scan</button><button data-m="rest" title="The fitted character in its neutral A-pose. Textures, animations and hair can be previewed here without exporting.">Rest (A-pose)</button><button data-m="final" title="The GLB file made by the last export. It doesn't change with later fits until you export again.">Exported</button>
   </div>
-  <div class="row"><label>Scan</label><input id="showscan" type="checkbox" checked><input id="scanop" type="range" min="0" max="1" step="0.05" value="0.55"></div>
-  <div class="row"><label>Fit mesh</label><input id="showfit" type="checkbox" checked><label style="flex:0">wire</label><input id="wire" type="checkbox"></div>
-  <div class="row"><label>LOD (exported)</label><select id="lod"><option value="0">LOD0 · 18k</option><option value="1">LOD1 · 4.5k</option><option value="2">LOD2 · 612</option></select></div>
-  <div class="row"><label>Test pose (exported)</label><input id="posetest" type="range" min="0" max="1" step="0.01" value="0"></div>
+  <div class="row" title="What the Fit over scan view shows. Shading, X-ray (see through the scan) and wireframe are in the bar at the top right of the view."><label>Show</label><label style="flex:0;white-space:nowrap">scan</label><input id="showscan" type="checkbox" checked><label style="flex:0;white-space:nowrap">fit mesh</label><input id="showfit" type="checkbox" checked></div>
+  <div class="row" title="Level of detail shown in the Exported view, by approximate vertex count. LOD0 is the most detailed; LOD1 and LOD2 are lighter versions for viewing at a distance."><label>LOD (exported)</label><select id="lod"><option value="0">LOD0 · 18k</option><option value="1">LOD1 · 4.5k</option><option value="2">LOD2 · 612</option></select></div>
+  <div class="row" title="Bend the exported character's arms, legs, spine and head, to check how the mesh deforms. Only in the Exported view, with no animation selected."><label>Test pose (exported)</label><input id="posetest" type="range" min="0" max="1" step="0.01" value="0"></div>
+  <div class="row" title="Demo mocap clips (BONES-SEED, data/anims). Plays on the fitted mesh (Rest view) as soon as a fit is done, and on the exported GLB in the Exported view."><label>Animation</label><select id="anim"><option value="">— none —</option></select></div>
+  <div class="row" title="Hair generated with HairDeck: put the downloaded .glb files in data/hair (one sub-folder per hair if the names collide). The _nohead file gives the cards, the _chains file the spring bones."><label>Hair</label><select id="hair" style="width:180px"><option value="">— none —</option></select></div>
+  <div id="hairopts" hidden>
+    <div class="row" title="Scale the hair, on top of the automatic fit to the head (1.00 = automatic)"><label>Size <b id="hsv">1.00</b></label><input id="hairsize" type="range" min="0.85" max="1.15" step="0.01" value="1"></div>
+    <div class="row" title="Move the hair up (positive) or down (negative) from its automatic position"><label>Up / down <b id="huv">0 mm</b></label><input id="hairup" type="range" min="-30" max="30" step="1" value="0"></div>
+    <div class="row" title="Move the hair forward (positive) or backward (negative) from its automatic position"><label>Back / front <b id="hfv">0 mm</b></label><input id="hairfwd" type="range" min="-30" max="30" step="1" value="0"></div>
+    <div class="row" title="Move hair that sinks into the fitted body back outside it"><label>Keep outside body</label><input id="haircollide" type="checkbox" checked></div>
+    <div class="row" title="Spring-bone simulation on the animations and the test pose (not on the fit over the scan)"><label>Physics</label><input id="hairphys" type="checkbox" checked><label style="flex:0" title="Draw the spring-bone chains (orange lines)">bones</label><input id="hairbones" type="checkbox"></div>
+    <div class="row" title="Multiplies how strongly the hair springs back to its styled shape. Higher: stiffer, less swing. Lower: looser, more swing."><label>Stiffness × <b id="hkv">1.00</b></label><input id="hairstiff" type="range" min="-3" max="3" step="0.1" value="0"></div>
+    <div class="row" title="Pull toward the vertical when the head tilts (no effect while it is upright). 0 = HairDeck's own setting: hair tilts with the head"><label>Gravity <b id="hgv">0.80</b></label><input id="hairgrav" type="range" min="0" max="1.5" step="0.05" value="0.8"></div>
+    <div id="hairinfo" style="color:var(--mut)"></div>
+  </div>
 
-  <h2>4 · Export</h2>
-  <div class="row"><label>Name</label><input id="name" type="text" value="Character"></div>
-  <div class="row"><label>Texture</label><select id="texres"><option>1024</option><option selected>2048</option><option>4096</option></select></div>
-  <div class="row"><button id="expbtn" disabled>Export FBX + GLB</button></div>
-  <div id="files"></div>
+  <h2>4 · Texture &amp; export</h2>
+  <div class="row" title="Width and height of the baked textures, in pixels, for both Bake texture and Export. Larger keeps more detail but is slower and makes bigger files."><label>Texture size</label><select id="texres"><option>1024</option><option selected>2048</option><option>4096</option></select></div>
+  <div class="row"><button id="bakebtn" class="sec" disabled title="Bake the texture from the scan (and the face pictures when the fit uses them) and show it in the Rest view, without exporting">Bake texture</button></div>
+  <div class="row" title="Name of the character, used for the exported files. Characters other than letters, digits, - and _ become _."><label>Name</label><input id="name" type="text" value="Character"></div>
+  <div class="row"><button id="expbtn" disabled title="Bakes the texture at the size above, then builds the FBX and GLB with Blender. The hair preview is not included.">Export FBX + GLB</button></div>
+  <div id="files" title="Result files; click one to download it"></div>
 
   <h2>Log</h2>
   <div id="log"></div>
 </div>
 <div id="view">
-  <div id="hud">drag: orbit · right-drag: pan · wheel: zoom</div>
+  <div id="hud">drag: orbit · right-drag: pan · wheel: zoom · numpad 1 / 3 / 7: views · 5: ortho · Home: frame · Alt+Z: X-ray</div>
+  <div id="vpbar">
+    <div class="vwrap">
+      <div class="vgrp"><button class="caret" data-pop="pop-view" title="View: camera angle and projection">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M10 2.5 16.5 6v8L10 17.5 3.5 14V6Z"/><path d="M3.5 6 10 9.5 16.5 6M10 9.5v8"/></svg>
+        <svg class="cv" viewBox="0 0 10 10"><path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button></div>
+      <div class="pop" id="pop-view">
+        <h3>View</h3>
+        <div class="menu">
+          <button data-view="frame">Frame all<kbd>Home</kbd></button>
+          <button data-view="front">Front<kbd>1</kbd></button>
+          <button data-view="back">Back<kbd>Ctrl 1</kbd></button>
+          <button data-view="right">Right<kbd>3</kbd></button>
+          <button data-view="left">Left<kbd>Ctrl 3</kbd></button>
+          <button data-view="top">Top<kbd>7</kbd></button>
+        </div>
+        <div class="row" title="Orthographic projection: no perspective, so the left and right sides line up (good to compare outlines)"><label>Orthographic <kbd>5</kbd></label><input id="ortho" type="checkbox"></div>
+      </div>
+    </div>
+    <div class="vwrap">
+      <div class="vgrp">
+        <button id="vp-overlays" title="Show overlays (grid, legend, hints)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7.5" cy="10" r="5.2"/><circle cx="12.5" cy="10" r="5.2"/></svg></button>
+        <button class="caret" data-pop="pop-overlays" title="Overlay options"><svg class="cv" viewBox="0 0 10 10"><path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
+      </div>
+      <div class="pop" id="pop-overlays">
+        <h3>Viewport overlays</h3>
+        <div class="row"><label>Floor grid</label><input id="ov-grid" type="checkbox"></div>
+        <div class="row" title="Colour key of the scan and the fit (Fit over scan view, Object colours)"><label>Legend</label><input id="ov-legend" type="checkbox"></div>
+        <div class="row"><label>Navigation hint</label><input id="ov-hud" type="checkbox"></div>
+      </div>
+    </div>
+    <div class="vwrap">
+      <div class="vgrp"><button id="vp-xray" title="X-ray (Alt+Z): see through the scan and the body, e.g. the fit inside the scan or internal geometry"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2.5" y="2.5" width="10" height="10" fill="currentColor" fill-opacity=".35"/><rect x="7.5" y="7.5" width="10" height="10"/></svg></button></div>
+    </div>
+    <div class="vwrap">
+      <div class="vgrp">
+        <button data-shade="wire" title="Wireframe"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.2"><circle cx="10" cy="10" r="7"/><ellipse cx="10" cy="10" rx="7" ry="2.8"/><ellipse cx="10" cy="10" rx="2.8" ry="7"/></svg></button>
+        <button data-shade="solid" title="Solid: plain clay shading, to judge the shape"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="7" fill="currentColor"/></svg></button>
+        <button data-shade="material" title="Material preview: the scan's own colours, the baked texture on the Rest view, the exported materials"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="10" cy="10" r="7"/><path d="M10 3a7 7 0 0 1 7 7h-7ZM10 17a7 7 0 0 1-7-7h7Z" fill="currentColor" stroke="none"/></svg></button>
+        <button class="caret" data-pop="pop-shading" title="Shading options"><svg class="cv" viewBox="0 0 10 10"><path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
+      </div>
+      <div class="pop" id="pop-shading">
+        <h3>Lighting</h3>
+        <div class="seg" id="sh-light"><button data-v="studio" title="Lit by the scene lights">Studio</button><button data-v="matcap" title="Clay matcap: lighting follows the camera, shows the forms evenly">MatCap</button><button data-v="flat" title="No shading: flat colour (silhouettes)">Flat</button></div>
+        <h3>Color</h3>
+        <div class="seg" id="sh-color"><button data-v="object" title="One colour per object: scan grey, fit orange, character skin">Object</button><button data-v="single" title="The same clay colour on everything">Single</button></div>
+        <div class="row" id="sh-single-row"><label>Clay colour</label><input id="sh-single" type="color"></div>
+        <h3>X-ray</h3>
+        <div class="row" title="How opaque the scan and the body are with X-ray on (the fit mesh stays opaque)"><label>Alpha <b id="sh-alpha-v"></b></label><input id="sh-alpha" type="range" min="0.05" max="0.95" step="0.05"></div>
+        <h3>Options</h3>
+        <div class="row" title="Hide the back of faces. Shows holes in a scan, but open scans look hollow."><label>Backface culling</label><input id="sh-cull" type="checkbox"></div>
+      </div>
+    </div>
+  </div>
   <div id="legend"><span style="background:#b9bec8"></span>scan<span style="background:#e0604a"></span>fit</div>
+</div>
+
+<div id="facemodal" hidden>
+  <div class="mbox">
+    <div class="mhead">
+      <div class="seg" id="facetabs"><button data-t="presets" class="on">Presets</button><button data-t="files">From files</button></div>
+      <span style="flex:1"></span>
+      <button id="facerefresh" class="sec" title="Scan the preset folders again for new pictures">Refresh</button>
+      <button id="faceclose" class="sec" title="Close (Esc)">✕</button>
+    </div>
+    <div class="mbody" id="ftab-presets">
+      <div id="presetgrid"></div>
+      <h3>Preset folders</h3>
+      <div id="facefolders"></div>
+      <div class="row"><input id="newfolder" type="text" placeholder="D:\path\to\faces" style="flex:1;width:auto"><button id="addfolder" class="sec">Add folder</button></div>
+      <div style="color:var(--mut);font-size:12px">A preset is a pair of pictures named <code>name_front</code> + <code>name_side</code> (or <code>name_profile</code>), .png .jpg .jpeg .webp. A tag after the view makes a variant: <code>name_front_relight</code> + <code>name_side_relight</code>.</div>
+    </div>
+    <div class="mbody" id="ftab-files" hidden>
+      <div style="color:var(--mut);margin-bottom:8px">Front + profile pictures of the person (head or full body, plain backdrop, ideally bald). The profile may look either way.</div>
+      <div class="row"><label>Front</label><span id="fname-front" style="color:var(--mut)">—</span><button id="facebtn-front" class="sec">Choose…</button></div>
+      <div class="row"><label>Profile</label><span id="fname-profile" style="color:var(--mut)">—</span><button id="facebtn-profile" class="sec">Choose…</button></div>
+      <input id="facefile" type="file" accept=".png,.jpg,.jpeg,.webp" hidden>
+    </div>
+  </div>
 </div>
 
 <script type="module">
@@ -107,7 +240,9 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 view.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x24272e);
-const camera = new THREE.PerspectiveCamera(35, 1, 0.01, 100);
+const persp = new THREE.PerspectiveCamera(35, 1, 0.01, 100);
+const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 100);
+let camera = persp;
 camera.position.set(0.8, 1.0, 3.2);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 0.9, 0);
@@ -119,7 +254,8 @@ const grid = new THREE.GridHelper(4, 40, 0x3a3f4a, 0x2c3038); scene.add(grid);
 
 function resize() {
   const w = view.clientWidth, h = view.clientHeight;
-  renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix();
+  renderer.setSize(w, h); persp.aspect = w / h; persp.updateProjectionMatrix();
+  ortho.left = ortho.bottom * persp.aspect; ortho.right = ortho.top * persp.aspect; ortho.updateProjectionMatrix();
 }
 window.addEventListener("resize", resize); resize();
 
@@ -129,24 +265,166 @@ const fitGroup = new THREE.Group(); scene.add(fitGroup);
 const restGroup = new THREE.Group(); scene.add(restGroup);
 const finalGroup = new THREE.Group(); scene.add(finalGroup);
 
-const scanMat = new THREE.MeshStandardMaterial({ color: 0xb9bec8, roughness: 0.8, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide });
-const fitMat = new THREE.MeshStandardMaterial({ color: 0xe0604a, roughness: 0.6, metalness: 0.0 });
-const restMat = new THREE.MeshStandardMaterial({ color: 0xd9b8a0, roughness: 0.7 });
-
 let scanObj = null, scanBox = null, fitMesh = null, restMesh = null, finalObj = null;
 let faces = null, mode = "fit";
 
-function frameBox(box) {
+// ---------------------------------------------------------------- viewport shading (Blender-like header)
+// Solid: clay materials per object (or one single colour); Wireframe; Material: the objects' own materials
+// (scan colours, baked texture on the rest mesh, exported GLB materials). X-ray makes everything but the
+// fit mesh see-through. Settings persist in localStorage.
+const shade = Object.assign({ mode: "solid", light: "studio", color: "object", single: "#c4c0bb", xray: false, alpha: 0.5,
+                              cull: false, overlays: true, grid: true, legend: true, hud: true },
+                            JSON.parse(localStorage.getItem("somax.viewport") || "{}"));
+const OBJ_COLOR = { scan: 0xb9bec8, fit: 0xe0604a, rest: 0xd9b8a0, final: 0xd9b8a0 };
+let matcapTex = null;
+function clayMatcap() {  // soft studio clay: lit from the upper left, darker rim
+  const n = 256, cv = document.createElement("canvas"); cv.width = cv.height = n;
+  const g = cv.getContext("2d");
+  let gr = g.createRadialGradient(n * 0.38, n * 0.32, n * 0.02, n * 0.5, n * 0.5, n * 0.5);
+  gr.addColorStop(0, "#ffffff"); gr.addColorStop(0.35, "#d8d8d8"); gr.addColorStop(0.8, "#8a8a8a"); gr.addColorStop(1, "#4a4a4a");
+  g.fillStyle = gr; g.fillRect(0, 0, n, n);
+  gr = g.createRadialGradient(n * 0.7, n * 0.85, 0, n * 0.7, n * 0.85, n * 0.35);  // bounce light from below
+  gr.addColorStop(0, "rgba(255,255,255,0.18)"); gr.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = gr; g.fillRect(0, 0, n, n);
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+function makeMat(color) {
+  if (shade.light === "matcap") return new THREE.MeshMatcapMaterial({ color, matcap: matcapTex ??= clayMatcap() });
+  if (shade.light === "flat") return new THREE.MeshBasicMaterial({ color });
+  return new THREE.MeshStandardMaterial({ color, roughness: 0.75, metalness: 0 });
+}
+const mats = {};
+function xrayOn(role) { return shade.xray && role !== "fit"; }
+function rebuildMats() {
+  for (const role in OBJ_COLOR) {
+    mats[role]?.dispose();
+    const m = mats[role] = makeMat(new THREE.Color(shade.color === "single" ? shade.single : OBJ_COLOR[role]));
+    m.wireframe = shade.mode === "wire";
+    m.side = shade.cull ? THREE.FrontSide : THREE.DoubleSide;
+    if (xrayOn(role)) Object.assign(m, { transparent: true, opacity: shade.alpha, depthWrite: false });
+  }
+}
+// Material preview: the object's own material(s), with X-ray / culling applied on top of their saved settings
+function ownMat(mat, role) {
+  if (Array.isArray(mat)) return mat.map((m) => ownMat(m, role));
+  const o = mat.userData.orig ??= { transparent: mat.transparent, opacity: mat.opacity, depthWrite: mat.depthWrite, side: mat.side };
+  const x = xrayOn(role);
+  mat.transparent = x || o.transparent; mat.opacity = x ? o.opacity * shade.alpha : o.opacity;
+  mat.depthWrite = x ? false : o.depthWrite;
+  mat.side = shade.cull ? THREE.FrontSide : o.side;
+  mat.wireframe = false; mat.needsUpdate = true;
+  return mat;
+}
+function shadeTree(root, role) {
+  root?.traverse((o) => { if (o.isMesh && o.userData.origMat) o.material = shade.mode === "material" ? ownMat(o.userData.origMat, role) : mats[role]; });
+}
+function applyShading() {
+  rebuildMats();
+  shadeTree(scanObj, "scan");
+  shadeTree(finalObj, "final");
+  if (fitMesh) fitMesh.material = mats.fit;
+  if (restMesh) restMesh.material = mats.rest;
+  if (tex) { ownMat(tex.body.material, "rest"); ownMat(tex.eyes.material, "rest"); }
+  // header state
+  for (const b of document.querySelectorAll("[data-shade]")) b.classList.toggle("on", b.dataset.shade === shade.mode);
+  $("vp-xray").classList.toggle("on", shade.xray);
+  $("vp-overlays").classList.toggle("on", shade.overlays);
+  for (const b of $("sh-light").children) b.classList.toggle("on", b.dataset.v === shade.light);
+  for (const b of $("sh-color").children) b.classList.toggle("on", b.dataset.v === shade.color);
+  $("sh-single").value = shade.single; $("sh-single-row").style.display = shade.color === "single" ? "" : "none";
+  $("sh-alpha").value = shade.alpha; $("sh-alpha-v").textContent = (+shade.alpha).toFixed(2);
+  $("sh-cull").checked = shade.cull;
+  $("ov-grid").checked = shade.grid; $("ov-legend").checked = shade.legend; $("ov-hud").checked = shade.hud;
+  applyOverlays();
+  localStorage.setItem("somax.viewport", JSON.stringify(shade));
+}
+function applyOverlays() {
+  grid.visible = shade.overlays && shade.grid;
+  $("hud").style.display = shade.overlays && shade.hud ? "" : "none";
+  $("legend").style.display = shade.overlays && shade.legend && mode === "fit" && shade.color === "object" && shade.mode !== "material" ? "" : "none";
+}
+function setShade(patch) { Object.assign(shade, patch); applyShading(); }
+
+// header buttons and popovers
+for (const b of document.querySelectorAll("[data-shade]")) b.onclick = () => setShade({ mode: b.dataset.shade });
+$("vp-xray").onclick = () => setShade({ xray: !shade.xray });
+$("vp-overlays").onclick = () => setShade({ overlays: !shade.overlays });
+for (const b of $("sh-light").children) b.onclick = () => setShade({ light: b.dataset.v });
+for (const b of $("sh-color").children) b.onclick = () => setShade({ color: b.dataset.v });
+$("sh-single").oninput = () => setShade({ single: $("sh-single").value });
+$("sh-alpha").oninput = () => setShade({ alpha: +$("sh-alpha").value, xray: true });
+$("sh-cull").onchange = () => setShade({ cull: $("sh-cull").checked });
+$("ov-grid").onchange = () => setShade({ grid: $("ov-grid").checked, overlays: true });
+$("ov-legend").onchange = () => setShade({ legend: $("ov-legend").checked, overlays: true });
+$("ov-hud").onchange = () => setShade({ hud: $("ov-hud").checked, overlays: true });
+function closePops(except) {
+  for (const p of document.querySelectorAll(".pop")) if (p !== except) p.classList.remove("open");
+  for (const b of document.querySelectorAll("[data-pop]")) b.classList.toggle("open", $(b.dataset.pop) === except && except.classList.contains("open"));
+}
+for (const b of document.querySelectorAll("[data-pop]")) b.onclick = () => { const p = $(b.dataset.pop); p.classList.toggle("open"); closePops(p); };
+document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".vwrap")) closePops(null); });
+
+// ---------------------------------------------------------------- camera: framing, preset views, ortho
+const DEFAULT_DIR = new THREE.Vector3(0.35, 0.1, 1);
+const tanHalf = () => Math.tan(THREE.MathUtils.degToRad(persp.fov / 2));
+function fitOrtho(dist) {  // ortho frustum that shows what the perspective camera shows at the target distance
+  const h = dist * tanHalf();
+  Object.assign(ortho, { top: h, bottom: -h, left: -h * persp.aspect, right: h * persp.aspect, zoom: 1 });
+  ortho.updateProjectionMatrix();
+}
+function placeCamera(target, offset) {
+  controls.target.copy(target);
+  camera.position.copy(target).add(offset);
+  camera.lookAt(target);
+  controls.update();
+}
+function frameBox(box, dir = DEFAULT_DIR) {
   const c = box.getCenter(new THREE.Vector3()), s = box.getSize(new THREE.Vector3());
-  const d = Math.max(s.y, s.x) * 1.9;
-  controls.target.copy(c);
-  camera.position.set(c.x + d * 0.35, c.y + d * 0.1, c.z + d);
+  const dist = Math.max(s.y, s.x) * 1.9 * DEFAULT_DIR.length();
+  if (camera.isOrthographicCamera) fitOrtho(dist);
+  placeCamera(c, dir.clone().normalize().multiplyScalar(dist));
   grid.position.y = box.min.y;
 }
+function setOrtho(on) {
+  $("ortho").checked = on;
+  if (on === !!camera.isOrthographicCamera) return;
+  const off = camera.position.clone().sub(controls.target);
+  if (on) fitOrtho(off.length());
+  else off.setLength(ortho.top / ortho.zoom / tanHalf());  // same apparent size
+  camera = on ? ortho : persp;
+  controls.object = camera;
+  placeCamera(controls.target.clone(), off);
+}
+const VIEWS = { front: [0, 0, 1], back: [0, 0, -1], right: [1, 0, 0], left: [-1, 0, 0], top: [0, 1, 1e-4], bottom: [0, -1, 1e-4] };
+function viewTarget() { return mode === "fit" ? (scanObj || fitGroup) : mode === "rest" ? restGroup : finalGroup; }
+function setView(name) {
+  if (name === "frame") {
+    const box = new THREE.Box3().setFromObject(viewTarget());
+    if (!box.isEmpty()) frameBox(box, camera.position.clone().sub(controls.target));
+    return;
+  }
+  const dist = camera.position.distanceTo(controls.target);
+  placeCamera(controls.target.clone(), new THREE.Vector3(...VIEWS[name]).normalize().multiplyScalar(dist));
+}
+for (const b of document.querySelectorAll("[data-view]")) b.onclick = () => { setView(b.dataset.view); closePops(null); };
+$("ortho").onchange = () => setOrtho($("ortho").checked);
+window.addEventListener("keydown", (e) => {
+  if (e.target.matches?.("input[type=text], input[type=number], select, textarea") || !$("facemodal").hidden) return;
+  const k = e.code.replace(/^(Numpad|Digit)/, "");
+  const act = { 1: e.ctrlKey ? "back" : "front", 3: e.ctrlKey ? "left" : "right", 7: e.ctrlKey ? "bottom" : "top",
+                Home: "frame", Decimal: "frame" }[k];
+  if (act && !e.altKey) setView(act);
+  else if (k === "5" && !e.ctrlKey && !e.altKey) setOrtho(!camera.isOrthographicCamera);
+  else if (e.code === "KeyZ" && e.altKey) setShade({ xray: !shade.xray });
+  else if (e.key === "Escape") closePops(null);
+  else return;
+  e.preventDefault();
+});
 
 // ---------------------------------------------------------------- scan loading (local preview)
 function applyScanMaterial(root) {
-  root.traverse((o) => { if (o.isMesh) { o.userData.origMat = o.material; o.material = scanMat; } });
+  root.traverse((o) => { if (o.isMesh) o.userData.origMat = o.material; });
 }
 async function loadScanLocal(file) {
   const url = URL.createObjectURL(file);
@@ -157,7 +435,8 @@ async function loadScanLocal(file) {
   else {
     const geo = await (ext === "ply" ? new PLYLoader() : new STLLoader()).loadAsync(url);
     geo.computeVertexNormals();
-    obj = new THREE.Mesh(geo, scanMat);
+    const own = geo.hasAttribute("color") ? { vertexColors: true } : { color: OBJ_COLOR.scan };
+    obj = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ ...own, roughness: 0.8, side: THREE.DoubleSide }));
   }
   URL.revokeObjectURL(url);
   applyScanMaterial(obj);
@@ -165,6 +444,7 @@ async function loadScanLocal(file) {
   const holder = new THREE.Group(); holder.add(obj);
   scanGroup.add(holder);
   scanObj = holder;
+  applyShading();
   scanBox = new THREE.Box3().setFromObject(obj);
   applyScanScale(null);
 }
@@ -205,21 +485,95 @@ async function handleFile(file) {
   setStatus("Uploaded — ready to fit");
   $("runbtn").disabled = false;
   for (const b of document.querySelectorAll(".facebtn")) b.disabled = false;
+  loadProjects();
+  poll();
+}
+
+// ---------------------------------------------------------------- reopen a previous project (job folder)
+async function loadProjects() {
+  const r = await fetch("/api/projects").catch(() => null);
+  if (!r || !r.ok) return;
+  const ps = (await r.json()).projects, keep = $("projects").value;
+  const label = (p) => {
+    const d = new Date(p.modified * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
+    const state = p.exported ? "exported" : p.fitted ? "fitted" : "scan only";
+    return `${d} · ${p.scan_name}${p.name ? " → " + p.name : ""} · ${state}${p.faces === 2 ? " · face" : ""} [${p.id}]`;
+  };
+  const group = (title, list) => list.length
+    ? `<optgroup label="${title}">` + list.map((p) => `<option value="${p.id}">${label(p)}</option>`).join("") + "</optgroup>" : "";
+  $("projects").innerHTML = `<option value="">or open a previous project…</option>`
+    + group("Fitted", ps.filter((p) => p.fitted)) + group("Not fitted", ps.filter((p) => !p.fitted));
+  $("projects").value = ps.some((p) => p.id === keep) ? keep : "";
+  $("openbtn").disabled = !$("projects").value;
+}
+loadProjects();
+$("projects").onfocus = loadProjects;
+$("projects").onchange = () => { $("openbtn").disabled = !$("projects").value; };
+$("openbtn").onclick = () => $("projects").value && openProject($("projects").value);
+
+async function openProject(id) {
+  setStatus("Opening project…");
+  const r = await fetch(`/api/jobs/${id}/open`, { method: "POST" });
+  if (!r.ok) return setStatus("Could not open project: " + (await r.text()), true);
+  const j = await r.json(), meta = j.meta || {};
+  resetResults();
+  jobId = id;
+  // settings of the last fit / export
+  const fp = meta.fit_params || {};
+  if (fp.height) $("height").value = fp.height;
+  if (fp.quality) $("quality").value = String(fp.quality);
+  if (fp.smoothness) { $("smooth").value = Math.log2(fp.smoothness); $("smooth").oninput(); }
+  if (fp.symmetry !== undefined) { $("sym").value = fp.symmetry; $("sym").oninput(); }
+  if (fp.face_detail !== undefined) { $("facedet").value = fp.face_detail; $("facedet").oninput(); }
+  if (fp.remove_internal !== undefined) $("noint").checked = fp.remove_internal;
+  if (meta.export) { $("name").value = meta.export.name; $("texres").value = String(meta.export.tex_res); }
+  // face pictures already in the folder
+  for (const b of document.querySelectorAll(".facebtn")) b.disabled = false;
+  for (const v of j.face_views) faceNames[v] = `face_${v}`;
+  if (j.face_views.length) $("faceinfo").textContent = `front: ${faceNames.front || "—"} · profile: ${faceNames.profile || "—"}`;
+  $("fname-front").textContent = faceNames.front || "—"; $("fname-profile").textContent = faceNames.profile || "—";
+  if (faceNames.front && faceNames.profile) {
+    $("useface").disabled = false;
+    $("useface").checked = fp.use_face ?? true;
+  }
+  $("runbtn").disabled = false;
+  $("scaninfo").textContent = `${meta.scan_name || j.scan_name} · project ${id}`;
+  // scan preview from the server copy
+  fetch(`/api/jobs/${id}/scan`).then((s) => s.blob())
+    .then((b) => jobId === id && loadScanLocal(new File([b], j.scan_name)))
+    .catch((e) => log("scan preview failed: " + e));
+  setStatus("Project opened");
   poll();
 }
 
 function resetResults() {
   fitGroup.clear(); restGroup.clear(); finalGroup.clear();
-  fitMesh = restMesh = finalObj = null; faces = null; lastFrame = -1; job = null;
+  fitMesh = restMesh = finalObj = null; faces = null; lastFrame = -1; job = null; loadedFinal = null;
+  for (const k in facesByLod) delete facesByLod[k];
+  mixer = null; clips = []; restAnim = null;
+  clearHair(); bonesInfo = new Map();
+  clearTextured(); showRestWhenReady = false;
   $("files").innerHTML = ""; $("metrics").textContent = ""; $("fitbar").style.width = "0";
-  $("expbtn").disabled = true; setMode("fit");
+  $("expbtn").disabled = $("bakebtn").disabled = $("facefitbtn").disabled = true; setMode("fit");
   $("useface").checked = false; $("useface").disabled = true; $("faceinfo").textContent = "";
   for (const b of document.querySelectorAll(".facebtn")) b.disabled = true;
-  faceNames = {};
+  faceNames = {}; facePreset = null;
+  $("fname-front").textContent = $("fname-profile").textContent = "—";
 }
 
 // ---------------------------------------------------------------- face pictures (frommhr)
-let faceView = null, faceNames = {};
+// The "Choose face…" dialog: a grid of presets (pairs in data/Faces and added folders), or two file pickers.
+let faceView = null, faceNames = {}, facePreset = null;  // facePreset: "<folder>/<name>" picked this session
+function facesChanged() {
+  $("faceinfo").textContent = facePreset ? `preset: ${facePreset.split("/").slice(1).join("/")}`
+    : `front: ${faceNames.front || "—"} · profile: ${faceNames.profile || "—"}`;
+  $("fname-front").textContent = faceNames.front || "—";
+  $("fname-profile").textContent = faceNames.profile || "—";
+  if (faceNames.front && faceNames.profile && $("useface").disabled) {
+    $("useface").disabled = false; $("useface").checked = true;
+    $("facedet").value = 0; $("facedet").oninput();  // keep the read face rather than the scan's
+  }
+}
 $("facebtn-front").onclick = () => { faceView = "front"; $("facefile").click(); };
 $("facebtn-profile").onclick = () => { faceView = "profile"; $("facefile").click(); };
 $("facefile").onchange = async (e) => {
@@ -227,14 +581,61 @@ $("facefile").onchange = async (e) => {
   if (!f || !jobId || !faceView) return;
   const r = await fetch(`/api/jobs/${jobId}/face?view=${faceView}&name=${encodeURIComponent(f.name)}`, { method: "PUT", body: f });
   if (!r.ok) { $("faceinfo").textContent = `${faceView} picture refused: ` + (await r.text()); return; }
-  faceNames[faceView] = f.name;
-  const both = faceNames.front && faceNames.profile;
-  $("faceinfo").textContent = `front: ${faceNames.front || "—"} · profile: ${faceNames.profile || "—"}`;
-  if (both && $("useface").disabled) {
-    $("useface").disabled = false; $("useface").checked = true;
-    $("facedet").value = 0; $("facedet").oninput();  // keep the read face rather than the scan's
-  }
+  faceNames[faceView] = f.name; facePreset = null;
+  facesChanged(); renderPresets();
 };
+
+let presetData = { presets: [], folders: [] };
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+async function loadPresets() {
+  const r = await fetch("/api/face-presets").catch(() => null);
+  if (!r || !r.ok) { $("presetgrid").textContent = "Could not list the presets"; return; }
+  presetData = await r.json();
+  renderPresets();
+}
+function renderPresets() {
+  const { presets, folders } = presetData, stamp = Date.now();  // stamp: show pictures replaced on disk after a Refresh
+  $("presetgrid").innerHTML = presets.length ? presets.map((p, i) =>
+    `<button class="card${facePreset === p.folder + "/" + p.name ? " on" : ""}" data-i="${i}" title="${esc(p.name)}\n${esc(folders[p.folder].path)}">`
+    + `<img loading="lazy" src="/api/face-presets/img?folder=${p.folder}&file=${encodeURIComponent(p.front)}&t=${stamp}">`
+    + `<span>${esc(p.name.replace(/_/g, " "))}</span></button>`).join("")
+    : `<div style="color:var(--mut)">No presets found in the folders below.</div>`;
+  for (const c of $("presetgrid").querySelectorAll(".card")) c.onclick = () => pickPreset(presets[+c.dataset.i]);
+  $("facefolders").innerHTML = folders.map((f) =>
+    `<div class="row"><span title="${esc(f.path)}">${esc(f.path)}</span><small style="color:var(--mut)">${f.exists ? f.count + " presets" : "missing"}</small>`
+    + (f.default ? `<small style="color:var(--mut)">default</small>` : `<button class="sec" data-path="${esc(f.path)}" title="Remove this folder from the list (the files stay)">Remove</button>`)
+    + "</div>").join("");
+  for (const b of $("facefolders").querySelectorAll("button")) b.onclick = () => editFolder({ path: b.dataset.path, remove: true });
+}
+async function pickPreset(p) {
+  if (!jobId) return;
+  const r = await fetch(`/api/jobs/${jobId}/face-preset`, { method: "POST", body: JSON.stringify({ folder: p.folder, name: p.name }) });
+  if (!r.ok) { $("faceinfo").textContent = "preset refused: " + (await r.text()); return; }
+  faceNames = { front: p.front, profile: p.profile }; facePreset = p.folder + "/" + p.name;
+  facesChanged(); closeFaceModal();
+}
+async function editFolder(body) {
+  const r = await fetch("/api/face-folders", { method: "POST", body: JSON.stringify(body) });
+  if (!r.ok) { alert((await r.json().catch(() => ({}))).error || "failed"); return false; }
+  await loadPresets(); return true;
+}
+$("addfolder").onclick = async () => {
+  const path = $("newfolder").value.trim();
+  if (path && await editFolder({ path })) $("newfolder").value = "";
+};
+$("newfolder").onkeydown = (e) => { if (e.key === "Enter") $("addfolder").click(); };
+function faceTab(t) {
+  for (const b of $("facetabs").children) b.classList.toggle("on", b.dataset.t === t);
+  $("ftab-presets").hidden = t !== "presets"; $("ftab-files").hidden = t !== "files";
+  $("facerefresh").style.visibility = t === "presets" ? "" : "hidden";
+}
+for (const b of $("facetabs").children) b.onclick = () => faceTab(b.dataset.t);
+$("facerefresh").onclick = loadPresets;
+$("facebtn").onclick = () => { $("facemodal").hidden = false; loadPresets(); };
+function closeFaceModal() { $("facemodal").hidden = true; }
+$("faceclose").onclick = closeFaceModal;
+$("facemodal").onclick = (e) => { if (e.target === $("facemodal")) closeFaceModal(); };
+window.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("facemodal").hidden) closeFaceModal(); });
 
 // ---------------------------------------------------------------- fit control
 $("smooth").oninput = () => { $("smv").textContent = Math.pow(2, +$("smooth").value).toFixed(2); };
@@ -247,19 +648,33 @@ function fitParams() {
 }
 async function startFit(action) {
   if (!jobId) return;
-  restGroup.clear(); restMesh = null;
+  const faceOnly = action === "face";
+  if (!faceOnly) {  // a face-only run keeps the current mesh on screen until it has a new one
+    restGroup.clear(); restMesh = null;
+    clearTextured();
+    clearHair();  // it is fitted to the old head; buildRest loads it again
+  }
   const r = await fetch(`/api/jobs/${jobId}/${action}`, { method: "POST", body: JSON.stringify(fitParams()) });
   if (!r.ok) return setStatus("Could not start: " + (await r.text()), true);
-  if (mode === "final") setMode("fit");
+  showRestWhenReady = faceOnly;
+  if (faceOnly) $("useface").checked = true;
+  else if (mode === "final") setMode("fit");
 }
 $("runbtn").onclick = () => startFit("fit");
 $("refbtn").onclick = () => startFit("refine");
+$("facefitbtn").onclick = () => startFit("face");
+$("bakebtn").onclick = async () => {
+  const r = await fetch(`/api/jobs/${jobId}/bake`, { method: "POST", body: JSON.stringify({ tex_res: +$("texres").value }) });
+  if (!r.ok) return setStatus("Bake refused: " + (await r.text()), true);
+  showRestWhenReady = true;
+  setShade({ mode: "material" });  // to look at the baked texture
+};
 $("stopbtn").onclick = () => jobId && fetch(`/api/jobs/${jobId}/stop`, { method: "POST" });
 $("expbtn").onclick = async () => {
   const body = { name: $("name").value, tex_res: +$("texres").value };
   const r = await fetch(`/api/jobs/${jobId}/export`, { method: "POST", body: JSON.stringify(body) });
   if (!r.ok) setStatus("Export refused: " + (await r.text()), true);
-  finalGroup.clear(); finalObj = null;
+  if (r.ok) { finalGroup.clear(); finalObj = null; }
 };
 
 // ---------------------------------------------------------------- polling + live mesh
@@ -271,19 +686,27 @@ async function poll() {
       const r = await fetch(`/api/jobs/${jobId}`);
       if (r.ok) { job = await r.json(); await onJob(job); }
     } catch (e) { /* server restarting */ }
-    await new Promise((res) => setTimeout(res, job && ["fitting", "exporting", "queued"].includes(job.status) ? 250 : 1000));
+    await new Promise((res) => setTimeout(res, job && BUSY.includes(job.status) ? 250 : 1000));
   }
+}
+const BUSY = ["queued", "fitting", "baking", "exporting"];
+let showRestWhenReady = false;  // set by Fit face / Bake texture: their result is looked at in the Rest view
+function showResult() {
+  showRestWhenReady = false;
+  if (mode !== "rest") setMode("rest");  // already there: leave the camera where it is
 }
 
 async function onJob(j) {
-  const busy = ["fitting", "exporting", "queued"].includes(j.status);
+  const busy = BUSY.includes(j.status);
   $("runbtn").disabled = busy;
   $("refbtn").disabled = busy || !j.can_refine;
+  $("facefitbtn").disabled = busy || !j.can_refine || j.face_views.length < 2;
   $("stopbtn").disabled = j.status !== "fitting";
-  $("expbtn").disabled = !(["fitted", "done"].includes(j.status) || (j.status === "error" && j.has_rest));
+  $("expbtn").disabled = $("bakebtn").disabled = busy || !j.has_rest;
+  if (j.status === "exporting") loadedFinal = null;  // reload the GLB even if it keeps its name
   $("fitbar").style.width = (j.status === "fitting" ? 100 * j.step / Math.max(1, j.total) : (j.has_rest ? 100 : 0)) + "%";
   const label = { uploaded: "Ready to fit", queued: "Waiting for GPU…", fitting: `Fitting · ${j.stage}`, fitted: "Fit complete",
-                  exporting: `Exporting · ${j.stage}`, done: "Export complete", error: "Error — see log", stopped: "Stopped" }[j.status];
+                  baking: `Baking · ${j.stage}`, exporting: `Exporting · ${j.stage}`, done: "Export complete", error: "Error — see log", stopped: "Stopped" }[j.status];
   setStatus(label, j.status === "error");
   const m = j.stats ? `final  mean ${j.stats.mean_mm.toFixed(2)} mm · p95 ${j.stats.p95_mm.toFixed(2)} mm`
         : (j.metrics && j.metrics.fwd_mm !== undefined ? `fit→scan  ${j.metrics.fwd_mm.toFixed(2)} mm\nscan→fit  ${j.metrics.bwd_mm.toFixed(2)} mm\nstep ${j.step}/${j.total}` : "");
@@ -308,9 +731,17 @@ async function onJob(j) {
       }
     } finally { fetchingFrame = false; }
   }
-  if (j.has_rest && !restMesh) {
+  if (j.has_rest && (!restMesh || restMesh.userData.id !== j.rest_id)) {
     const r = await fetch(`/api/jobs/${jobId}/rest`);
-    if (r.status === 200) { await ensureFaces("mid"); buildRest(new Float32Array(await r.arrayBuffer())); }
+    if (r.status === 200) {
+      await ensureFaces("mid");
+      buildRest(new Float32Array(await r.arrayBuffer()), j.rest_id);
+      if (showRestWhenReady && j.status === "fitted") showResult();
+    }
+  }
+  if (!busy && restMesh) {  // not while baking: the eyeballs are written after the texture
+    if (!j.texture) clearTextured();
+    else if (texKey !== `${jobId}:${j.rest_id}:${j.texture}`) loadTextured(`${jobId}:${j.rest_id}:${j.texture}`, j.texture);
   }
   // files
   $("files").innerHTML = j.files.filter((f) => f.startsWith("export/") || f.endsWith(".png"))
@@ -336,7 +767,7 @@ function updateFit(pos, lod) {
   if (!facesByLod[lod]) return;
   if (!fitMesh || fitMesh.userData.lod !== lod) {
     fitGroup.clear();
-    fitMesh = new THREE.Mesh(makeGeom(pos, lod), fitMat);
+    fitMesh = new THREE.Mesh(makeGeom(pos, lod), mats.fit);
     fitMesh.userData.lod = lod;
     fitGroup.add(fitMesh);
   } else {
@@ -346,28 +777,115 @@ function updateFit(pos, lod) {
     fitMesh.geometry.computeBoundingSphere();
   }
 }
-function buildRest(pos) {
+function buildRest(pos, id) {
   restGroup.clear();
-  restMesh = new THREE.Mesh(makeGeom(pos, "mid"), restMat);
+  clearTextured();
+  restMesh = new THREE.Mesh(makeGeom(pos, "mid"), mats.rest);
+  restMesh.userData.id = id;
+  restMesh.userData.restPos = pos.slice();
+  restMesh.frustumCulled = false;
   restGroup.add(restMesh);
+  if ($("anim").value) startRestAnim($("anim").value);  // a refit keeps the selected clip playing
+  loadHair();
+}
+
+// ---------------------------------------------------------------- baked texture on the rest mesh
+// The texture needs the rest mesh split along its UV seams (scripts/preview.py). That copy follows restMesh,
+// which stays the one that gets animated.
+let tex = null, texKey = null;
+function clearTextured() {
+  texKey = null;
+  if (restMesh) restMesh.visible = true;
+  if (!tex) return;
+  restGroup.remove(tex.group);
+  for (const m of [tex.body, tex.eyes]) { m.geometry.dispose(); m.material.dispose(); }
+  tex.body.material.map.dispose();
+  tex = null;
+}
+async function loadTextured(key, stamp) {
+  clearTextured();
+  texKey = key;
+  const id = jobId, mesh = restMesh;
+  try {
+    const [r, map] = await Promise.all([fetch(`/api/jobs/${id}/textured`),
+                                        new THREE.TextureLoader().loadAsync(`/api/jobs/${id}/file/fit/albedo.png?v=${stamp}`)]);
+    if (r.status !== 200) throw new Error(await r.text() || "no fit package yet");
+    const buf = await r.arrayBuffer();
+    if (texKey !== key || mesh !== restMesh) return map.dispose();
+    const n = new DataView(buf).getUint32(0, true);
+    const h = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, n)));
+    let off = 4 + n;
+    const take = (Type, count) => { const a = new Type(buf, off, count); off += count * 4; return a; };
+    const vmap = take(Uint32Array, h.verts), uv = take(Float32Array, h.verts * 2), tri = take(Uint32Array, h.tris * 3);
+    const eyePos = take(Float32Array, h.eye_verts * 3), eyeCol = take(Float32Array, h.eye_verts * 3);
+    const eyeTri = take(Uint32Array, h.eye_tris * 3);
+
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(h.verts * 3), 3));
+    geo.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(h.verts * 3), 3));
+    geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
+    geo.setIndex(new THREE.BufferAttribute(tri, 1));
+    const body = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map, roughness: 0.75 }));
+    const eyeGeo = new THREE.BufferGeometry();
+    eyeGeo.setAttribute("position", new THREE.BufferAttribute(eyePos, 3));
+    eyeGeo.setAttribute("color", new THREE.BufferAttribute(eyeCol, 3));
+    eyeGeo.setIndex(new THREE.BufferAttribute(eyeTri, 1));
+    eyeGeo.computeVertexNormals();
+    const eyes = new THREE.Mesh(eyeGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.3 }));
+    eyes.matrixAutoUpdate = false;
+    body.frustumCulled = eyes.frustumCulled = false;
+    const group = new THREE.Group(); group.add(body, eyes); restGroup.add(group);
+    tex = { group, body, eyes, vmap, head: h.head_joint, version: -1 };
+    ownMat(body.material, "rest"); ownMat(eyes.material, "rest");
+    if (showRestWhenReady) showResult();
+  } catch (e) { log(`texture preview: ${e.message || e}`); }
+}
+function stepTextured() {
+  if (!restMesh) return;
+  const show = !!tex && shade.mode === "material";
+  restMesh.visible = !show;
+  if (!tex) return;
+  tex.group.visible = show;
+  const src = restMesh.geometry.attributes;
+  if (tex.version !== src.position.version) {  // new animation frame (or back to rest)
+    tex.version = src.position.version;
+    for (const name of ["position", "normal"]) {
+      const to = tex.body.geometry.attributes[name], from = src[name].array;
+      for (let i = 0; i < tex.vmap.length; i++) {
+        const v = 3 * tex.vmap[i];
+        to.array[3 * i] = from[v]; to.array[3 * i + 1] = from[v + 1]; to.array[3 * i + 2] = from[v + 2];
+      }
+      to.needsUpdate = true;
+    }
+  }
+  tex.eyes.matrix.copy(restJointMatrix(tex.head));
 }
 
 // ---------------------------------------------------------------- exported GLB
 let bonesToPose = [];
+let bonesInfo = new Map();  // exported GLB joint name -> {bone, bindInv}, for the hair
 async function loadFinal(rel) {
   const gltf = await new GLTFLoader().loadAsync(`/api/jobs/${jobId}/file/${rel}?v=${Date.now()}`);
   finalGroup.clear();
   finalObj = gltf.scene;
   finalGroup.add(finalObj);
   bonesToPose = [];
+  bonesInfo = new Map();
+  finalObj.updateMatrixWorld(true);  // still in the bind pose here
+  finalObj.traverse((o) => { if (o.isBone && !bonesInfo.has(o.name)) bonesInfo.set(o.name, { bone: o, bindInv: o.matrixWorld.clone().invert() }); });
   const spec = { LeftArm: [0, 0, 1.0], RightArm: [0, 0, -1.0], LeftForeArm: [0, 0, 1.2], RightForeArm: [0, 0, -1.2],
                  LeftLeg: [-0.9, 0, 0], RightShin: [1.3, 0, 0], Spine2: [0.25, 0, 0], Head: [0, 0.5, 0] };
   finalObj.traverse((o) => {
     if (o.isBone && spec[o.name]) bonesToPose.push({ b: o, q0: o.quaternion.clone(), e: spec[o.name] });
-    if (o.isMesh) o.frustumCulled = false;
+    if (o.isMesh) { o.frustumCulled = false; o.userData.origMat = o.material; }
   });
-  applyLod(); applyPoseTest();
-  log("loaded exported GLB");
+  applyShading();
+  mixer = new THREE.AnimationMixer(finalObj);
+  clips = gltf.animations;
+  applyLod(); applyPoseTest(); playFinalClip();
+  log(`loaded exported GLB${clips.length ? " · animations: " + clips.map((c) => c.name).join(", ") : ""}`);
   setMode("final");
 }
 function applyLod() {
@@ -382,8 +900,179 @@ function applyPoseTest() {
     b.quaternion.copy(q0).multiply(q);
   }
 }
+// ---------------------------------------------------------------- demo animations
+// Exported view: the clips baked into the GLB (AnimationMixer). Rest view: the same clips skinned on the
+// CPU onto the fitted rest mesh, from the fit package (/skin) and per-frame skinning matrices (/anim/<clip>).
+let mixer = null, clips = [], restAnim = null;
+const clock = new THREE.Clock();
+async function loadAnimList() {
+  const r = await fetch("/api/anims").catch(() => null);
+  if (!r || !r.ok) return;
+  const names = (await r.json()).clips;
+  $("anim").innerHTML = `<option value="">— none —</option>` + names.map((n) => `<option>${n}</option>`).join("");
+  if (!names.length) $("anim").title = "No clips in data/anims — run scripts/fetch_anims.py";
+}
+loadAnimList();
+
+function playFinalClip() {
+  if (!mixer) return;
+  const name = $("anim").value;
+  mixer.stopAllAction();
+  finalObj.traverse((o) => { if (o.isSkinnedMesh) o.skeleton.pose(); });  // mixer leaves the last frame's pose
+  const clip = clips.find((c) => c.name === name);
+  if (clip) mixer.clipAction(clip).play();
+  if (name) $("posetest").value = 0;
+  $("posetest").disabled = !!name;
+  applyPoseTest();
+}
+
+function stopRestAnim() {
+  restAnim = null;
+  if (!restMesh) return;
+  const g = restMesh.geometry;
+  g.attributes.position.array.set(restMesh.userData.restPos);
+  g.attributes.position.needsUpdate = true;
+  g.computeVertexNormals(); g.computeBoundingSphere();
+}
+async function startRestAnim(name) {
+  stopRestAnim();
+  if (!name || !restMesh || !jobId) return;
+  const mesh = restMesh, ud = mesh.userData;
+  try {
+    if (!ud.skin) {
+      const r = await fetch(`/api/jobs/${jobId}/skin`);
+      if (r.status !== 200) throw new Error("fit package not written yet");
+      const V = +r.headers.get("X-Verts"), buf = await r.arrayBuffer();
+      ud.skin = { V, rest: new Float32Array(buf, 0, V * 3), w: new Float32Array(buf, V * 12, V * 4),
+                  j: new Uint16Array(buf, V * 28, V * 4) };
+    }
+    if (ud.skin.V !== mesh.geometry.attributes.position.count) throw new Error("skin / mesh vertex count mismatch");
+    ud.clips ??= {};
+    if (!ud.clips[name]) {
+      const r = await fetch(`/api/jobs/${jobId}/anim/${encodeURIComponent(name)}`);
+      if (r.status !== 200) throw new Error(await r.text() || "no fit package yet");
+      const J = +r.headers.get("X-Joints"), fps = +r.headers.get("X-Fps"), S = new Float32Array(await r.arrayBuffer());
+      ud.clips[name] = { S, J, fps, F: S.length / (J * 12) };
+    }
+  } catch (e) { log(`animation ${name}: ${e.message}`); return; }
+  if (mesh !== restMesh || $("anim").value !== name) return;  // changed while loading
+  restAnim = { mesh, skin: ud.skin, ...ud.clips[name], t: 0, f: -1 };
+}
+function stepRestAnim(dt) {
+  const a = restAnim;
+  if (!a || a.mesh !== restMesh) return;
+  a.t = (a.t + dt) % (a.F / a.fps);
+  const f = Math.min(a.F - 1, Math.floor(a.t * a.fps));
+  if (f === a.f) return;
+  a.f = f;
+  const { V, rest, w, j } = a.skin, S = a.S, base = f * a.J * 12;
+  const g = a.mesh.geometry, pos = g.attributes.position.array;
+  for (let v = 0; v < V; v++) {
+    const x = rest[3 * v], y = rest[3 * v + 1], z = rest[3 * v + 2];
+    let ox = 0, oy = 0, oz = 0;
+    for (let k = 0; k < 4; k++) {
+      const wk = w[4 * v + k];
+      if (wk === 0) continue;
+      const m = base + j[4 * v + k] * 12;
+      ox += wk * (S[m] * x + S[m + 1] * y + S[m + 2] * z + S[m + 3]);
+      oy += wk * (S[m + 4] * x + S[m + 5] * y + S[m + 6] * z + S[m + 7]);
+      oz += wk * (S[m + 8] * x + S[m + 9] * y + S[m + 10] * z + S[m + 11]);
+    }
+    pos[3 * v] = ox; pos[3 * v + 1] = oy; pos[3 * v + 2] = oz;
+  }
+  g.attributes.position.needsUpdate = true;
+  g.computeVertexNormals();
+}
+$("anim").onchange = () => {
+  const name = $("anim").value;
+  if (name && mode === "fit") setMode(finalObj ? "final" : "rest");
+  playFinalClip();
+  startRestAnim(name);
+};
 $("lod").onchange = applyLod;
 $("posetest").oninput = applyPoseTest;
+
+// ---------------------------------------------------------------- hair (HairDeck GLBs from data/hair)
+let hairRig = null, hairSeq = 0, hairTimer = null;
+async function loadHairList() {
+  const r = await fetch("/api/hairs").catch(() => null);
+  if (!r || !r.ok) return;
+  const keep = $("hair").value, hairs = (await r.json()).hairs;
+  $("hair").replaceChildren(new Option("— none —", ""),
+    ...hairs.map((h) => new Option(h.name + (h.chains ? "" : " (no bones)"), h.name)));
+  $("hair").value = hairs.some((h) => h.name === keep) ? keep : "";
+}
+function clearHair() {
+  hairSeq++;  // drops a load still in flight
+  if (!hairRig) return;
+  scene.remove(hairRig.group); hairRig.dispose(); hairRig = null;
+  $("hairinfo").textContent = "";
+}
+async function loadHair() {
+  const name = $("hair").value;
+  $("hairopts").hidden = !name;
+  if (!name) return clearHair();
+  const seq = ++hairSeq;
+  if (!jobId || !restMesh) { $("hairinfo").textContent = "shown once the job has a fit"; return; }
+  const q = new URLSearchParams({ size: $("hairsize").value, up: $("hairup").value / 1000,
+                                  forward: $("hairfwd").value / 1000, collide: $("haircollide").checked ? 1 : 0 });
+  try {
+    const [r, { HairRig }] = await Promise.all([fetch(`/api/jobs/${jobId}/hair/${encodeURIComponent(name)}?${q}`),
+                                                import("/static/hair.js")]);
+    if (r.status !== 200) throw new Error(await r.text() || "no fit package yet");
+    const buf = await r.arrayBuffer();
+    if (seq !== hairSeq) return;  // a newer request is on its way
+    const rig = new HairRig(buf);
+    clearHair();
+    hairRig = rig; scene.add(rig.group);
+    const i = rig.info;
+    const stiff = i.stiffness_source === "default" ? "default stiffness" : `stiffness from ${i.stiffness_source}`;
+    $("hairinfo").textContent = `${i.cards} cards · ${i.chains.length ? `${i.chains.length} chains (${stiff})` : "no bones: rigid"}`
+      + ` · head fit ±${i.fit.median_error_mm} mm`;
+  } catch (e) { $("hairinfo").textContent = `could not load: ${e.message}`; log(`hair ${name}: ${e.message}`); }
+}
+const identity = new THREE.Matrix4();
+// rest -> current transform of body joint j on the rest mesh, in the animation frame it shows
+function restJointMatrix(j) {
+  const a = restAnim;
+  if (!a || a.mesh !== restMesh || a.f < 0) return identity;
+  const S = a.S, m = (a.f * a.J + j) * 12;
+  return new THREE.Matrix4().set(S[m], S[m + 1], S[m + 2], S[m + 3], S[m + 4], S[m + 5], S[m + 6], S[m + 7],
+                                 S[m + 8], S[m + 9], S[m + 10], S[m + 11], 0, 0, 0, 1);
+}
+// rest -> current world transform of a body joint in the view shown
+function hairDelta() {
+  if (mode === "fit") {
+    const posed = new THREE.Matrix4().set(...hairRig.info.posed.flat());
+    return () => posed;
+  }
+  if (mode === "rest") return restJointMatrix;
+  finalObj.updateMatrixWorld(true);
+  return (j) => {
+    const b = bonesInfo.get(hairRig.info.joints[j]);
+    return b ? new THREE.Matrix4().multiplyMatrices(b.bone.matrixWorld, b.bindInv) : identity;
+  };
+}
+function stepHair(dt) {
+  if (!hairRig) return;
+  const shown = mode === "fit" ? !!hairRig.info.posed && $("showfit").checked : mode === "rest" ? !!restMesh : !!finalObj;
+  hairRig.group.visible = shown;
+  if (!shown) return;
+  hairRig.lines.visible = $("hairbones").checked;
+  hairRig.material.wireframe = shade.mode === "wire";
+  hairRig.update(hairDelta(), dt, { physics: $("hairphys").checked && mode !== "fit", stiffness: Math.pow(2, +$("hairstiff").value),
+                                  gravity: +$("hairgrav").value });
+}
+function reloadHairSoon() { clearTimeout(hairTimer); hairTimer = setTimeout(loadHair, 250); }
+$("hair").onfocus = loadHairList;
+$("hair").onchange = loadHair;
+$("hairsize").oninput = () => { $("hsv").textContent = (+$("hairsize").value).toFixed(2); reloadHairSoon(); };
+$("hairup").oninput = () => { $("huv").textContent = `${$("hairup").value} mm`; reloadHairSoon(); };
+$("hairfwd").oninput = () => { $("hfv").textContent = `${$("hairfwd").value} mm`; reloadHairSoon(); };
+$("haircollide").onchange = loadHair;
+$("hairstiff").oninput = () => { $("hkv").textContent = Math.pow(2, +$("hairstiff").value).toFixed(2); };
+$("hairgrav").oninput = () => { $("hgv").textContent = (+$("hairgrav").value).toFixed(2); };
+loadHairList();
 
 // ---------------------------------------------------------------- view mode / toggles
 function setMode(m) {
@@ -393,20 +1082,29 @@ function setMode(m) {
   fitGroup.visible = m === "fit" && $("showfit").checked;
   restGroup.visible = m === "rest";
   finalGroup.visible = m === "final";
-  const target = m === "fit" ? (scanObj || fitGroup) : m === "rest" ? restGroup : finalGroup;
-  const box = new THREE.Box3().setFromObject(target);
+  applyOverlays();
+  const box = new THREE.Box3().setFromObject(viewTarget());
   if (!box.isEmpty()) frameBox(box);
 }
 for (const b of $("mode").children) b.onclick = () => setMode(b.dataset.m);
 $("showscan").onchange = () => setMode(mode);
 $("showfit").onchange = () => setMode(mode);
-$("scanop").oninput = () => { scanMat.opacity = +$("scanop").value; scanMat.depthWrite = scanMat.opacity > 0.95; scanMat.transparent = scanMat.opacity < 1; };
-$("wire").onchange = () => { fitMat.wireframe = restMat.wireframe = $("wire").checked; };
+applyShading();
+// for scripts/screenshot.py "eval:" steps
+window.__vp = { THREE, scene, shade, mats, controls, get camera() { return camera; }, get mode() { return mode; },
+                get scanObj() { return scanObj; }, get fitMesh() { return fitMesh; }, get restMesh() { return restMesh; },
+                get finalObj() { return finalObj; }, get tex() { return tex; } };
 
 function setStatus(t, err) { $("status").textContent = t; $("status").style.color = err ? "var(--err)" : ""; }
 function log(t) { $("log").textContent += "\n" + t; }
 
-renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, camera); });
+renderer.setAnimationLoop(() => {
+  const dt = clock.getDelta();
+  if (mixer && finalGroup.visible) mixer.update(dt);
+  if (restGroup.visible) { stepRestAnim(dt); stepTextured(); }
+  stepHair(Math.min(dt, 0.1));
+  controls.update(); renderer.render(scene, camera);
+});
 </script>
 </body>
 </html>
