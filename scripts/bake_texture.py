@@ -378,7 +378,7 @@ def project_face(col, face_json):
         ao = 1.0 - 0.35 * np.clip(dist[:, 0] / 0.008, 0, 1)[:, None]
         out[fill] = (rim_col * ao).round().clip(0, 255).astype(np.uint8)
     print(f"face projection: {float((a > 0.5).mean()) * 100:.1f}% of texels from the pictures")
-    return out
+    return out, a
 
 
 if args.mode == "scan":
@@ -465,7 +465,17 @@ if args.mode == "scan":
     col = torch.nn.functional.grid_sample(img_t, grid, mode="bilinear", padding_mode="border", align_corners=False)
     col = col[0, :, 0].T.clamp(0, 255).round().byte().cpu().numpy()
     if args.face:
-        col = project_face(col, args.face)
+        col, face_a = project_face(col, args.face)
+        # for skin_match.py: the unmatched albedo, and per texel how much of it came from the pictures
+        # (R) + which texels are on the mesh rather than padding (G)
+        cv2.imwrite(str(fd / "albedo_raw.png"), to_image(col)[..., ::-1])
+        region = np.zeros((R, R, 3), np.uint8)
+        region[..., 2] = to_image((face_a * 255).round().clip(0, 255).astype(np.uint8))
+        region[ys, xs, 1] = 255
+        cv2.imwrite(str(fd / "skin_region.png"), region)
+    else:  # no face: a previous bake's skin-match inputs no longer belong to this texture
+        for stale in ("albedo_raw.png", "skin_region.png", "skin_stats.json"):
+            (fd / stale).unlink(missing_ok=True)
     cv2.imwrite(str(fd / "albedo.png"), to_image(col)[..., ::-1])
 
     # detail normal (object space); faded to the fit's own normal where the fit is far from the scan

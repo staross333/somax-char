@@ -3,80 +3,10 @@
 <head>
 <meta charset="utf-8">
 <title>SOMA Scan Fit</title>
-<style>
-  :root { --bg:#16181d; --panel:#1f2229; --line:#2e323b; --fg:#e6e8ec; --mut:#9097a3; --acc:#4f8cff; --ok:#3fb67b; --err:#e5534b; }
-  * { box-sizing: border-box; }
-  body { margin:0; font:13px/1.4 system-ui, Segoe UI, sans-serif; background:var(--bg); color:var(--fg); display:flex; height:100vh; overflow:hidden; }
-  #side { width:350px; min-width:350px; background:var(--panel); border-right:1px solid var(--line); overflow-y:auto; padding:12px 14px 20px; }
-  #view { flex:1; position:relative; }
-  h1 { font-size:16px; margin:0 0 10px; }
-  h2 { font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--mut); margin:16px 0 6px; }
-  .row { display:flex; align-items:center; gap:8px; margin:6px 0; }
-  .row label { flex:1; color:var(--mut); }
-  input[type=number], select, input[type=text] { background:#14161a; color:var(--fg); border:1px solid var(--line); border-radius:4px; padding:4px 6px; width:120px; }
-  input[type=range] { width:140px; }
-  button { background:var(--acc); color:white; border:0; border-radius:4px; padding:7px 12px; cursor:pointer; font-weight:600; }
-  button.sec { background:#3a3f4a; }
-  .row[title] > label { cursor:help; }
-  .row[title] > label:first-child:hover { color:var(--fg); }
-  #fitbuttons { gap:6px; }
-  #fitbuttons button { padding:7px 9px; white-space:nowrap; }
-  button:disabled { opacity:.4; cursor:default; }
-  #drop { border:1.5px dashed var(--line); border-radius:6px; padding:16px; text-align:center; color:var(--mut); cursor:pointer; }
-  #drop.hover { border-color:var(--acc); color:var(--fg); }
-  .bar { height:6px; background:#14161a; border-radius:3px; overflow:hidden; margin:6px 0; }
-  .bar > div { height:100%; width:0; background:var(--acc); transition:width .2s; }
-  #status { font-weight:600; }
-  #metrics { color:var(--mut); font-family:Consolas, monospace; font-size:12px; white-space:pre; }
-  #log { background:#111317; border:1px solid var(--line); border-radius:4px; height:180px; overflow:auto; font:11px/1.35 Consolas, monospace; color:#b8bec9; padding:6px; white-space:pre-wrap; }
-  #files a { display:block; color:var(--acc); text-decoration:none; padding:2px 0; }
-  .seg { display:flex; border:1px solid var(--line); border-radius:4px; overflow:hidden; }
-  .seg button { flex:1; background:transparent; color:var(--mut); border-radius:0; font-weight:500; padding:5px 4px; }
-  .seg button.on { background:#3a3f4a; color:var(--fg); }
-  #hud { position:absolute; left:12px; top:10px; color:var(--mut); font-size:12px; pointer-events:none; }
-  #legend { position:absolute; right:12px; top:44px; font-size:12px; color:var(--mut); pointer-events:none; }
-  #legend span { display:inline-block; width:10px; height:10px; border-radius:2px; margin:0 4px 0 10px; vertical-align:-1px; }
-  /* viewport header (Blender-like): icon toggles, each with an optional ▾ popover */
-  #vpbar { position:absolute; right:10px; top:8px; display:flex; gap:6px; z-index:5; user-select:none; }
-  .vwrap { position:relative; }
-  .vgrp { display:flex; background:#1b1d22e8; border:1px solid var(--line); border-radius:5px; overflow:hidden; }
-  .vgrp > button { background:transparent; color:#b8bec9; border-radius:0; padding:5px 7px; font-weight:500; display:flex; align-items:center; gap:3px; }
-  .vgrp > button + button { border-left:1px solid #2a2e36; }
-  .vgrp > button:hover { background:#2e323b; color:var(--fg); }
-  .vgrp > button.on { background:#3d6fd6; color:#fff; }
-  .vgrp > button.caret { padding:5px 4px; }
-  .vgrp > button.caret.open { background:#2e323b; color:var(--fg); }
-  .vgrp svg { width:18px; height:18px; display:block; }
-  .vgrp svg.cv { width:9px; height:9px; }
-  .pop { position:absolute; top:calc(100% + 5px); right:0; width:250px; background:#1f2229f5; border:1px solid var(--line); border-radius:6px; padding:6px 10px 10px; box-shadow:0 8px 24px #000a; display:none; }
-  .pop.open { display:block; }
-  .pop h3 { font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--mut); margin:8px 0 5px; font-weight:600; }
-  .pop .row { margin:5px 0; }
-  .pop .seg button { font-size:12px; }
-  .pop input[type=range] { width:120px; }
-  .menu button { display:flex; width:100%; justify-content:space-between; background:transparent; color:var(--fg); font-weight:400; padding:4px 6px; border-radius:3px; }
-  .menu button:hover { background:#3d6fd6; }
-  kbd { font:11px Consolas, monospace; color:var(--mut); }
-  .menu button:hover kbd { color:#dfe6ff; }
-  /* face picture chooser */
-  #facemodal { position:fixed; inset:0; background:#000a; display:flex; align-items:center; justify-content:center; z-index:50; }
-  #facemodal[hidden] { display:none; }
-  #facemodal .mbox { width:min(900px, 92vw); max-height:88vh; display:flex; flex-direction:column; background:var(--panel); border:1px solid var(--line); border-radius:8px; box-shadow:0 12px 40px #000c; }
-  #facemodal .mhead { display:flex; gap:8px; align-items:center; padding:10px 12px; border-bottom:1px solid var(--line); }
-  #facemodal .mhead .seg { width:240px; }
-  #facemodal .mbody { padding:12px; overflow-y:auto; }
-  #facemodal h3 { font-size:11px; letter-spacing:.06em; text-transform:uppercase; color:var(--mut); margin:14px 0 6px; font-weight:600; }
-  #presetgrid { display:grid; grid-template-columns:repeat(auto-fill, minmax(130px, 1fr)); gap:10px; }
-  #presetgrid .card { background:#14161a; border:2px solid transparent; border-radius:6px; overflow:hidden; cursor:pointer; padding:0; color:var(--fg); font-weight:400; text-align:left; }
-  #presetgrid .card:hover { border-color:#3d6fd6; }
-  #presetgrid .card.on { border-color:var(--acc); }
-  #presetgrid .card img { display:block; width:100%; aspect-ratio:3/4; object-fit:cover; background:#0e0f12; }
-  #presetgrid .card span { display:block; padding:4px 6px; font-size:11px; color:var(--mut); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  #facefolders .row { margin:3px 0; font-family:Consolas, monospace; font-size:12px; }
-  #facefolders .row span { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  #facefolders button { padding:2px 8px; }
-  input[type=color] { width:34px; height:22px; padding:0 2px; border:1px solid var(--line); background:#14161a; border-radius:3px; }
-</style>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/theme.css">
+<link rel="stylesheet" href="/static/app.css">
+<script>document.documentElement.dataset.theme = localStorage.getItem('somax-theme') || 'light';</script>
 <script type="importmap">
 { "imports": {
   "three": "/static/vendor/three/build/three.module.js",
@@ -85,13 +15,23 @@
 </script>
 </head>
 <body>
+<header id="menubar">
+  <div class="brand">
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><circle cx="10" cy="4.5" r="2.3"/><path d="M5 8.5h10M10 8.5v5M10 13.5l-3 4.5M10 13.5l3 4.5"/></svg>
+    somax <small>scan fit</small>
+  </div>
+  <span class="spacer"></span>
+  <button id="theme-btn" title="Switch between the light and dark theme">◐ dark</button>
+  <span class="pill" id="job-pill" title="Current project (job folder)">no project</span>
+</header>
+<main id="desk">
+<section class="win" id="win-side">
+<div class="win-title"><span class="box l"></span><span class="ttl">Scan fit</span><span class="box r"></span></div>
 <div id="side">
-  <h1>SOMA Scan Fit</h1>
-
   <h2>1 · Scan</h2>
   <div id="drop" title="Upload a 3D scan or sculpt of one person. It starts a new project. It must be Y-up and face +Z; its size doesn't matter (it is scaled to Height).">Drop a scan here or click<br><small>.glb · .obj · .ply · .stl — Y-up, facing +Z</small></div>
   <input id="file" type="file" accept=".glb,.obj,.ply,.stl" hidden>
-  <div class="row" title="Reopen a job folder (jobs/<id>): scan, face pictures, fit result, settings and export come back as they were"><select id="projects" style="flex:1;width:auto;min-width:0"><option value="">or open a previous project…</option></select><button id="openbtn" class="sec" disabled>Open</button></div>
+  <div class="row" title="Reopen a job folder (jobs/<id>): scan, face pictures, fit result, settings and export come back as they were"><select id="projects" style="flex:1;width:auto;min-width:0"><option value="">or open a previous project…</option></select><button id="openbtn" class="ghost" disabled>Open</button></div>
   <div class="bar"><div id="upbar"></div></div>
   <div id="scaninfo" style="color:var(--mut)"></div>
 
@@ -103,9 +43,10 @@
   <div class="row" title="How strongly the fine detail is made the same on the left and right. 0: each side follows the scan on its own. Higher: more mirrored. It doesn't change the pose. Apply with Refine detail."><label>Symmetry <b id="syv">0.50</b></label><input id="sym" type="range" min="0" max="1" step="0.05" value="0.5"></div>
   <div class="row" title="How much the head may take its shape from the scan. 0: stay close to the body model's head, or to the head read from the face pictures. 1: follow the scan as freely as the rest of the body. Keep it at 0 to preserve a face from pictures. Apply with Refine detail."><label>Face detail <b id="fdv">0.30</b></label><input id="facedet" type="range" min="0" max="1" step="0.05" value="0.3"></div>
   <div class="row" title="Skip scan surfaces that can't be seen from outside, such as a body modelled under clothes or inner shells, so the fit follows the outer surface. After changing it, use Run fit."><label>Ignore internal geometry</label><input id="noint" type="checkbox" checked></div>
-  <div class="row" title="Front + left profile pictures of the person (head or full body, plain backdrop, ideally bald). The head shape is read from them (frommhr) and put on the fitted body before the detail stage."><label>Face from images</label><input id="useface" type="checkbox" disabled><button id="facebtn" class="sec facebtn" disabled>Choose face…</button></div>
+  <div class="row" title="Front + left profile pictures of the person (head or full body, plain backdrop, ideally bald). The head shape is read from them (frommhr) and put on the fitted body before the detail stage."><label>Face from images</label><input id="useface" type="checkbox" disabled><button id="facebtn" class="ghost facebtn" disabled>Choose face…</button></div>
   <div id="faceinfo" style="color:var(--mut)"></div>
-  <div class="row" id="fitbuttons"><button id="runbtn" disabled title="The full fit: pose, body shape, then fine detail, using all the settings above">Run fit</button><button id="refbtn" class="sec" disabled title="Keep the pose and body shape, and redo only the fine detail with the current Detail smoothness, Symmetry and Face detail (a few seconds). Needs a previous Run fit.">Refine detail</button><button id="facefitbtn" class="sec" disabled title="Put the head read from the front + profile pictures on the saved body fit (seconds, plus ~10 s to read new pictures). The body fit is reused; the detail stage re-runs with the current sliders. If the pictures can't be read, nothing changes.">Fit face</button><button id="stopbtn" class="sec" disabled title="Cancel the fit that is running">Stop</button></div>
+  <div class="row" title="The head's colour comes from the face pictures and the body's from the scan, so their skin tones often differ. Match them: body colour, face colour, a blend, or any skin colour picked on a map. Only skin-coloured texels change (not clothes). Needs a texture baked with the face pictures (Bake texture)."><label>Skin colour</label><span id="skininfo" class="mut"></span><button id="skinbtn" class="ghost" disabled>Match skin…</button></div>
+  <div class="row" id="fitbuttons"><button id="runbtn" disabled title="The full fit: pose, body shape, then fine detail, using all the settings above">Run fit</button><button id="refbtn" class="ghost" disabled title="Keep the pose and body shape, and redo only the fine detail with the current Detail smoothness, Symmetry and Face detail (a few seconds). Needs a previous Run fit.">Refine detail</button><button id="facefitbtn" class="ghost" disabled title="Put the head read from the front + profile pictures on the saved body fit (seconds, plus ~10 s to read new pictures). The body fit is reused; the detail stage re-runs with the current sliders. If the pictures can't be read, nothing changes.">Fit face</button><button id="stopbtn" class="ghost" disabled title="Cancel the fit that is running">Stop</button></div>
   <div class="bar"><div id="fitbar"></div></div>
   <div id="status">No scan loaded</div>
   <div id="metrics" title="Distance between the fitted mesh and the scan; lower is closer. While fitting: fit→scan is measured from the body to the scan, scan→fit the other way. At the end: the average (mean), and the distance that 95% of the checked points are within (p95). A close fit doesn't guarantee a good likeness."></div>
@@ -132,7 +73,7 @@
 
   <h2>4 · Texture &amp; export</h2>
   <div class="row" title="Width and height of the baked textures, in pixels, for both Bake texture and Export. Larger keeps more detail but is slower and makes bigger files."><label>Texture size</label><select id="texres"><option>1024</option><option selected>2048</option><option>4096</option></select></div>
-  <div class="row"><button id="bakebtn" class="sec" disabled title="Bake the texture from the scan (and the face pictures when the fit uses them) and show it in the Rest view, without exporting">Bake texture</button></div>
+  <div class="row"><button id="bakebtn" class="ghost" disabled title="Bake the texture from the scan (and the face pictures when the fit uses them) and show it in the Rest view, without exporting">Bake texture</button></div>
   <div class="row" title="Name of the character, used for the exported files. Characters other than letters, digits, - and _ become _."><label>Name</label><input id="name" type="text" value="Character"></div>
   <div class="row"><button id="expbtn" disabled title="Bakes the texture at the size above, then builds the FBX and GLB with Blender. The hair preview is not included.">Export FBX + GLB</button></div>
   <div id="files" title="Result files; click one to download it"></div>
@@ -140,6 +81,9 @@
   <h2>Log</h2>
   <div id="log"></div>
 </div>
+</section>
+<section class="win" id="win-view">
+<div class="win-title"><span class="box l"></span><span class="ttl">3D view</span><span class="box r"></span></div>
 <div id="view">
   <div id="hud">drag: orbit · right-drag: pan · wheel: zoom · numpad 1 / 3 / 7: views · 5: ortho · Home: frame · Alt+Z: X-ray</div>
   <div id="vpbar">
@@ -197,28 +141,50 @@
   </div>
   <div id="legend"><span style="background:#b9bec8"></span>scan<span style="background:#e0604a"></span>fit</div>
 </div>
+</section>
+</main>
 
 <div id="facemodal" hidden>
-  <div class="mbox">
+  <div class="mbox win">
+    <div class="win-title"><span class="box l"></span><span class="ttl">Face pictures</span><span class="box r"></span></div>
     <div class="mhead">
       <div class="seg" id="facetabs"><button data-t="presets" class="on">Presets</button><button data-t="files">From files</button></div>
       <span style="flex:1"></span>
-      <button id="facerefresh" class="sec" title="Scan the preset folders again for new pictures">Refresh</button>
-      <button id="faceclose" class="sec" title="Close (Esc)">✕</button>
+      <button id="facerefresh" class="ghost" title="Scan the preset folders again for new pictures">Refresh</button>
+      <button id="faceclose" class="ghost" title="Close (Esc)">✕</button>
     </div>
     <div class="mbody" id="ftab-presets">
       <div id="presetgrid"></div>
       <h3>Preset folders</h3>
       <div id="facefolders"></div>
-      <div class="row"><input id="newfolder" type="text" placeholder="D:\path\to\faces" style="flex:1;width:auto"><button id="addfolder" class="sec">Add folder</button></div>
+      <div class="row"><input id="newfolder" type="text" placeholder="D:\path\to\faces" style="flex:1;width:auto"><button id="addfolder" class="ghost">Add folder</button></div>
       <div style="color:var(--mut);font-size:12px">A preset is a pair of pictures named <code>name_front</code> + <code>name_side</code> (or <code>name_profile</code>), .png .jpg .jpeg .webp. A tag after the view makes a variant: <code>name_front_relight</code> + <code>name_side_relight</code>.</div>
     </div>
     <div class="mbody" id="ftab-files" hidden>
       <div style="color:var(--mut);margin-bottom:8px">Front + profile pictures of the person (head or full body, plain backdrop, ideally bald). The profile may look either way.</div>
-      <div class="row"><label>Front</label><span id="fname-front" style="color:var(--mut)">—</span><button id="facebtn-front" class="sec">Choose…</button></div>
-      <div class="row"><label>Profile</label><span id="fname-profile" style="color:var(--mut)">—</span><button id="facebtn-profile" class="sec">Choose…</button></div>
+      <div class="row"><label>Front</label><span id="fname-front" style="color:var(--mut)">—</span><button id="facebtn-front" class="ghost">Choose…</button></div>
+      <div class="row"><label>Profile</label><span id="fname-profile" style="color:var(--mut)">—</span><button id="facebtn-profile" class="ghost">Choose…</button></div>
       <input id="facefile" type="file" accept=".png,.jpg,.jpeg,.webp" hidden>
     </div>
+  </div>
+</div>
+
+<div id="skinmodal" class="win" hidden>
+  <div class="win-title"><span class="box l"></span><span class="ttl">Skin colour</span><span class="box r"></span></div>
+  <div class="mhead">
+    <span class="mut">Preview on the 3D view (Rest, material). Click or drag on the map for any skin colour.</span>
+    <span style="flex:1"></span>
+    <button id="skinclose" class="ghost" title="Close (Esc). Without Apply, the texture stays as it was.">✕</button>
+  </div>
+  <div class="mbody">
+    <div class="skin-imgs">
+      <figure><img id="skin-face" alt=""><figcaption>Face picture</figcaption></figure>
+      <figure><canvas id="skin-atlas" width="256" height="256"></canvas><figcaption>Texture (preview)</figcaption></figure>
+    </div>
+    <canvas id="skin-map" width="520" height="160" title="Skin colours: lighter to the left, deeper to the right; more saturated at the top, greyer at the bottom (hue: this person's). ■ body (scan), ● face (pictures), ⊕ target"></canvas>
+    <div class="row skin-t" title="Target colour: the body's (left), the face's (right) or a blend"><span>■ Body</span><input id="skin-t" type="range" min="0" max="1" step="0.01" value="0.5"><span>Face ●</span><b id="skin-tv" class="mono"></b></div>
+    <div class="skin-sw" id="skin-sw"></div>
+    <div class="row"><button id="skin-apply" title="Write the matched texture (it is also used by later bakes and the export)">Apply</button><button id="skin-remove" class="ghost" title="Go back to the unmatched texture">Remove matching</button><span id="skin-status" class="mut"></span></div>
   </div>
 </div>
 
@@ -239,7 +205,6 @@ renderer.setPixelRatio(window.devicePixelRatio);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 view.appendChild(renderer.domElement);
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x24272e);
 const persp = new THREE.PerspectiveCamera(35, 1, 0.01, 100);
 const ortho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.01, 100);
 let camera = persp;
@@ -250,14 +215,30 @@ controls.enableDamping = true;
 scene.add(new THREE.HemisphereLight(0xffffff, 0x404050, 1.6));
 const key = new THREE.DirectionalLight(0xffffff, 1.8); key.position.set(2, 4, 3); scene.add(key);
 const rim = new THREE.DirectionalLight(0xffffff, 0.7); rim.position.set(-3, 2, -3); scene.add(rim);
-const grid = new THREE.GridHelper(4, 40, 0x3a3f4a, 0x2c3038); scene.add(grid);
+let grid = null;
+
+// light / dark theme (geos-theme): the 3D background and floor grid follow the CSS colours
+const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+function applyTheme(t) {
+  document.documentElement.dataset.theme = t;
+  localStorage.setItem("somax-theme", t);
+  $("theme-btn").textContent = t === "dark" ? "◑ light" : "◐ dark";
+  const bg = new THREE.Color(cssVar("--view-bg"));
+  scene.background = bg;
+  const g = new THREE.GridHelper(4, 40, new THREE.Color(cssVar("--mut")), new THREE.Color(cssVar("--dot")));
+  if (grid) { g.position.copy(grid.position); g.visible = grid.visible; scene.remove(grid); grid.geometry.dispose(); grid.material.dispose(); }
+  grid = g; scene.add(grid);
+}
+applyTheme(document.documentElement.dataset.theme || "light");
+$("theme-btn").onclick = () => applyTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
 
 function resize() {
   const w = view.clientWidth, h = view.clientHeight;
+  if (!w || !h) return;
   renderer.setSize(w, h); persp.aspect = w / h; persp.updateProjectionMatrix();
   ortho.left = ortho.bottom * persp.aspect; ortho.right = ortho.top * persp.aspect; ortho.updateProjectionMatrix();
 }
-window.addEventListener("resize", resize); resize();
+new ResizeObserver(resize).observe(view); resize();
 
 // Groups
 const scanGroup = new THREE.Group(); scene.add(scanGroup);
@@ -477,7 +458,7 @@ async function handleFile(file) {
     xhr.upload.onprogress = (e) => { $("upbar").style.width = (100 * e.loaded / e.total) + "%"; };
     xhr.onload = () => {
       if (xhr.status !== 200) { setStatus("Upload failed: " + xhr.responseText, true); return rej(); }
-      jobId = JSON.parse(xhr.responseText).id; res();
+      jobId = JSON.parse(xhr.responseText).id; $("job-pill").textContent = "job " + jobId; res();
     };
     xhr.onerror = rej;
     xhr.send(file);
@@ -517,7 +498,7 @@ async function openProject(id) {
   if (!r.ok) return setStatus("Could not open project: " + (await r.text()), true);
   const j = await r.json(), meta = j.meta || {};
   resetResults();
-  jobId = id;
+  jobId = id; $("job-pill").textContent = "job " + jobId;
   // settings of the last fit / export
   const fp = meta.fit_params || {};
   if (fp.height) $("height").value = fp.height;
@@ -527,6 +508,7 @@ async function openProject(id) {
   if (fp.face_detail !== undefined) { $("facedet").value = fp.face_detail; $("facedet").oninput(); }
   if (fp.remove_internal !== undefined) $("noint").checked = fp.remove_internal;
   if (meta.export) { $("name").value = meta.export.name; $("texres").value = String(meta.export.tex_res); }
+  skinInfo(meta.skin_match);
   // face pictures already in the folder
   for (const b of document.querySelectorAll(".facebtn")) b.disabled = false;
   for (const v of j.face_views) faceNames[v] = `face_${v}`;
@@ -559,6 +541,7 @@ function resetResults() {
   for (const b of document.querySelectorAll(".facebtn")) b.disabled = true;
   faceNames = {}; facePreset = null;
   $("fname-front").textContent = $("fname-profile").textContent = "—";
+  closeSkin(); $("skininfo").textContent = "";
 }
 
 // ---------------------------------------------------------------- face pictures (frommhr)
@@ -603,7 +586,7 @@ function renderPresets() {
   for (const c of $("presetgrid").querySelectorAll(".card")) c.onclick = () => pickPreset(presets[+c.dataset.i]);
   $("facefolders").innerHTML = folders.map((f) =>
     `<div class="row"><span title="${esc(f.path)}">${esc(f.path)}</span><small style="color:var(--mut)">${f.exists ? f.count + " presets" : "missing"}</small>`
-    + (f.default ? `<small style="color:var(--mut)">default</small>` : `<button class="sec" data-path="${esc(f.path)}" title="Remove this folder from the list (the files stay)">Remove</button>`)
+    + (f.default ? `<small style="color:var(--mut)">default</small>` : `<button class="ghost" data-path="${esc(f.path)}" title="Remove this folder from the list (the files stay)">Remove</button>`)
     + "</div>").join("");
   for (const b of $("facefolders").querySelectorAll("button")) b.onclick = () => editFolder({ path: b.dataset.path, remove: true });
 }
@@ -636,6 +619,208 @@ function closeFaceModal() { $("facemodal").hidden = true; }
 $("faceclose").onclick = closeFaceModal;
 $("facemodal").onclick = (e) => { if (e.target === $("facemodal")) closeFaceModal(); };
 window.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("facemodal").hidden) closeFaceModal(); });
+
+// ---------------------------------------------------------------- skin colour match (scripts/skin_match.py)
+// The server measures one skin colour (CIELAB) for the face, projected from the pictures, and one for the
+// body, baked from the scan. This panel previews the match live on a 1024 px copy of the unmatched albedo,
+// with the same mask and shift as skin_match.apply (keep them in step), shown on the textured rest mesh.
+// Apply has the server write the full-size albedo.png, which later bakes and the export redo.
+const SKIN_RES = 1024;
+const LAB_M = [0.4124564, 0.3575761, 0.1804375, 0.2126729, 0.7151522, 0.0721750, 0.0193339, 0.1191920, 0.9503041];
+const LAB_MI = [3.2404542, -1.5371385, -0.4985314, -0.9692660, 1.8760108, 0.0415560, 0.0556434, -0.2040259, 1.0572252];
+const LAB_W = [0.95047, 1, 1.08883], LAB_EPS = 216 / 24389, LAB_K = 24389 / 27;
+const SRGB_LIN = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+const LIN_SRGB = Uint8ClampedArray.from({ length: 4097 }, (_, i) => { const c = i / 4096; return 255 * (c <= 0.0031308 ? 12.92 * c : 1.055 * c ** (1 / 2.4) - 0.055); });
+const labF = (t) => t > LAB_EPS ? Math.cbrt(t) : (LAB_K * t + 16) / 116;
+const labFi = (f) => { const f3 = f * f * f; return f3 > LAB_EPS ? f3 : (116 * f - 16) / LAB_K; };
+function rgb8ToLab(r, g, b, out, o) {
+  const lr = SRGB_LIN[r], lg = SRGB_LIN[g], lb = SRGB_LIN[b], M = LAB_M;
+  const fx = labF((M[0] * lr + M[1] * lg + M[2] * lb) / LAB_W[0]);
+  const fy = labF(M[3] * lr + M[4] * lg + M[5] * lb);
+  const fz = labF((M[6] * lr + M[7] * lg + M[8] * lb) / LAB_W[2]);
+  out[o] = 116 * fy - 16; out[o + 1] = 500 * (fx - fy); out[o + 2] = 200 * (fy - fz);
+}
+function labToRgb8(L, a, b, out, o) {
+  const fy = (L + 16) / 116, x = labFi(fy + a / 500) * LAB_W[0], y = labFi(fy), z = labFi(fy - b / 200) * LAB_W[2], M = LAB_MI;
+  const enc = (v) => LIN_SRGB[Math.round(Math.min(Math.max(v, 0), 1) * 4096)];
+  out[o] = enc(M[0] * x + M[1] * y + M[2] * z); out[o + 1] = enc(M[3] * x + M[4] * y + M[5] * z); out[o + 2] = enc(M[6] * x + M[7] * y + M[8] * z);
+}
+function labCss(lab) { const c = [0, 0, 0]; labToRgb8(lab[0], lab[1], lab[2], c, 0); return `rgb(${c.map(Math.round).join(",")})`; }
+const lerp3 = (p, q, t) => p.map((v, i) => v + (q[i] - v) * t);
+
+// The map (like MetaHuman's skin picker): u = lightness (light left, deep right), v = chroma (saturated top,
+// greyish bottom). Skin hues vary little, so the hue is the person's own (between the face's and the body's).
+const SKIN_MAP = { L0: 92, L1: 15, C0: 42, C1: 2 };
+const hueOf = (lab) => Math.atan2(lab[2], lab[1]);
+function mapToLab(u, v) {
+  const L = SKIN_MAP.L0 + (SKIN_MAP.L1 - SKIN_MAP.L0) * u, C = SKIN_MAP.C0 + (SKIN_MAP.C1 - SKIN_MAP.C0) * v;
+  return [L, C * Math.cos(skin.hue), C * Math.sin(skin.hue)];
+}
+function labToMap(lab) {
+  return [(lab[0] - SKIN_MAP.L0) / (SKIN_MAP.L1 - SKIN_MAP.L0), (Math.hypot(lab[1], lab[2]) - SKIN_MAP.C0) / (SKIN_MAP.C1 - SKIN_MAP.C0)];
+}
+
+const skin = { open: false, stats: null, mode: "blend", t: 0.5, custom: null, hue: 0.8, lab: null, A: null, W: null,
+               orig: null, img: null, ctx: null, texture: null, mapBg: null, queued: false, seq: 0 };
+function skinInfo(params) {
+  $("skininfo").textContent = !params ? "" : params.mode === "custom" ? "matched · custom" : `matched · ${Math.round(params.t * 100)}% face`;
+}
+function skinTarget() {
+  const { face, body } = skin.stats;
+  return skin.mode === "custom" ? skin.custom : lerp3(body.lab, face.lab, skin.t);
+}
+function ellipseW(a, b, c) {
+  const da = a - c.ab_mean[0], db = b - c.ab_mean[1], I = c.ab_icov;
+  const e = Math.max(Math.sqrt(Math.max(0, da * da * I[0][0] + 2 * da * db * I[0][1] + db * db * I[1][1])) - 2, 0);
+  return Math.exp(-0.5 * e * e);
+}
+const loadImg = (src) => new Promise((res, rej) => {
+  const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error("could not load " + src)); i.src = src;
+});
+async function loadSkinImages(id) {
+  const v = Date.now(), N = SKIN_RES;
+  const [raw, reg] = await Promise.all([loadImg(`/api/jobs/${id}/file/fit/albedo_raw.png?v=${v}`),
+                                        loadImg(`/api/jobs/${id}/file/fit/skin_region.png?v=${v}`)]);
+  const cv = $("skin-atlas"); cv.width = cv.height = N;
+  const ctx = cv.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(reg, 0, 0, N, N); const rd = ctx.getImageData(0, 0, N, N).data;
+  ctx.drawImage(raw, 0, 0, N, N); const img = ctx.getImageData(0, 0, N, N);
+  const n = N * N, px = img.data, lab = new Float32Array(3 * n), A = new Float32Array(n), W = new Float32Array(n);
+  const { face, body } = skin.stats;
+  for (let i = 0; i < n; i++) {
+    rgb8ToLab(px[4 * i], px[4 * i + 1], px[4 * i + 2], lab, 3 * i);
+    const ar = A[i] = rd[4 * i] / 255, a = lab[3 * i + 1], b = lab[3 * i + 2];
+    const chroma = Math.min(Math.max((Math.hypot(a, b) - 4) / 6, 0), 1);
+    W[i] = chroma && ((1 - ar) * ellipseW(a, b, body) + ar * ellipseW(a, b, face)) * chroma;
+  }
+  Object.assign(skin, { lab, A, W, orig: new Uint8ClampedArray(px), img, ctx });
+  skin.texture?.dispose();
+  skin.texture = new THREE.CanvasTexture(cv);
+  skin.texture.colorSpace = THREE.SRGBColorSpace;
+  skin.texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+}
+function renderSkin() {
+  skin.queued = false;
+  if (!skin.open || !skin.lab) return;
+  const tg = skinTarget(), { face, body } = skin.stats, { lab, A, W, orig } = skin, out = skin.img.data;
+  const fL = face.lab, bL = body.lab;
+  for (let i = 0, n = A.length; i < n; i++) {
+    const w = W[i], o = 4 * i;
+    if (w < 1e-3) { out[o] = orig[o]; out[o + 1] = orig[o + 1]; out[o + 2] = orig[o + 2]; continue; }
+    const ar = A[i], L = lab[3 * i], a = lab[3 * i + 1], b = lab[3 * i + 2];
+    const sL = bL[0] + (fL[0] - bL[0]) * ar, sa = bL[1] + (fL[1] - bL[1]) * ar, sb = bL[2] + (fL[2] - bL[2]) * ar;
+    const nL = Math.min(Math.max(L + w * (L * tg[0] / Math.max(sL, 1) - L), 0), 100);
+    labToRgb8(nL, a + w * (tg[1] - sa), b + w * (tg[2] - sb), out, o);
+  }
+  skin.ctx.putImageData(skin.img, 0, 0);
+  skin.texture.needsUpdate = true;
+}
+function drawMapBg() {
+  const cv = $("skin-map"), W = cv.width, H = cv.height, g = cv.getContext("2d");
+  const { face, body } = skin.stats;
+  const hf = hueOf(face.lab), hb = hueOf(body.lab);
+  skin.hue = Math.atan2(Math.sin(hf) + Math.sin(hb), Math.cos(hf) + Math.cos(hb));
+  const img = g.createImageData(W, H), d = img.data;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const lab = mapToLab(x / (W - 1), y / (H - 1)), o = 4 * (y * W + x);
+    labToRgb8(lab[0], lab[1], lab[2], d, o); d[o + 3] = 255;
+  }
+  skin.mapBg = img;
+}
+function drawSkinMap() {
+  const cv = $("skin-map"), W = cv.width, H = cv.height, g = cv.getContext("2d");
+  g.putImageData(skin.mapBg, 0, 0);
+  const at = (lab) => { const [u, v] = labToMap(lab); return [Math.min(Math.max(u, 0), 1) * (W - 1), Math.min(Math.max(v, 0), 1) * (H - 1)]; };
+  const { face, body } = skin.stats, pb = at(body.lab), pf = at(face.lab), pt = at(skinTarget());
+  g.lineWidth = 1.5; g.strokeStyle = "rgba(17,17,17,.55)"; g.setLineDash([4, 3]);
+  g.beginPath(); g.moveTo(...pb); g.lineTo(...pf); g.stroke(); g.setLineDash([]);
+  g.strokeStyle = "#111"; g.lineWidth = 1.5;
+  g.fillStyle = labCss(body.lab); g.fillRect(pb[0] - 6, pb[1] - 6, 12, 12); g.strokeRect(pb[0] - 6, pb[1] - 6, 12, 12);
+  g.fillStyle = labCss(face.lab); g.beginPath(); g.arc(pf[0], pf[1], 6.5, 0, 2 * Math.PI); g.fill(); g.stroke();
+  for (const [c, lw] of [["#fff", 4], ["#111", 1.6]]) {  // target: crosshair (white halo under black)
+    g.strokeStyle = c; g.lineWidth = lw; g.beginPath(); g.arc(pt[0], pt[1], 7, 0, 2 * Math.PI);
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { g.moveTo(pt[0] + dx * 7, pt[1] + dy * 7); g.lineTo(pt[0] + dx * 14, pt[1] + dy * 14); }
+    g.stroke();
+  }
+}
+function updateSkin() {
+  if (!skin.open || !skin.stats) return;
+  const tg = skinTarget(), { face, body } = skin.stats, fmt = (l) => l.map((v) => v.toFixed(0)).join(" ");
+  $("skin-t").value = skin.t;
+  $("skin-tv").textContent = skin.mode === "custom" ? "custom" : `${Math.round(skin.t * 100)}% face`;
+  $("skin-t").parentElement.classList.toggle("custom", skin.mode === "custom");
+  $("skin-sw").innerHTML = [["Body", body.lab], ["Target", tg], ["Face", face.lab]].map(([n, l]) =>
+    `<div title="CIELAB L* a* b*"><i style="background:${labCss(l)}"></i><span><b>${n}</b><br>Lab ${fmt(l)}</span></div>`).join("");
+  if (skin.mapBg) drawSkinMap();
+  if (!skin.queued) { skin.queued = true; requestAnimationFrame(renderSkin); }
+}
+function skinHook() {  // show the preview on the textured rest mesh (also after it is rebuilt)
+  if (!skin.open || !tex || !skin.texture) return;
+  tex.body.material.map = skin.texture; tex.body.material.needsUpdate = true;
+}
+function closeSkin() {
+  if (!skin.open) return;
+  skin.open = false; skin.seq++;
+  $("skinmodal").hidden = true;
+  if (tex) { tex.body.material.map = tex.map; tex.body.material.needsUpdate = true; }
+  skin.texture?.dispose(); skin.texture = null;
+  Object.assign(skin, { lab: null, A: null, W: null, orig: null, img: null, mapBg: null });
+}
+async function openSkin() {
+  if (!jobId || skin.open) return;
+  const id = jobId, seq = ++skin.seq;
+  skin.open = true;
+  $("skinmodal").hidden = false;
+  $("skin-status").textContent = "measuring the skin colours…";
+  try {
+    const r = await fetch(`/api/jobs/${id}/skincolor`);
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+    const { stats, params } = await r.json();
+    if (seq !== skin.seq) return;
+    skin.stats = stats;
+    if (params?.mode === "custom") Object.assign(skin, { mode: "custom", custom: params.lab });
+    else Object.assign(skin, { mode: "blend", t: params?.t ?? 0.5 });
+    $("skin-face").src = `/api/jobs/${id}/file/fit/face_front_crop.png?v=${Date.now()}`;
+    drawMapBg(); updateSkin();
+    $("skin-status").textContent = "loading the texture…";
+    await loadSkinImages(id);
+    if (seq !== skin.seq) return;
+    if (mode !== "rest") setMode("rest");
+    if (shade.mode !== "material") setShade({ mode: "material" });
+    skinHook(); updateSkin();
+    $("skin-status").textContent = params ? "matching applied" : "not applied yet";
+  } catch (e) { if (seq === skin.seq) $("skin-status").textContent = `failed: ${e.message || e}`; }
+}
+async function postSkin(params) {
+  $("skin-status").textContent = "writing the texture…";
+  $("skin-apply").disabled = $("skin-remove").disabled = true;
+  try {
+    const r = await fetch(`/api/jobs/${jobId}/skincolor`, { method: "POST", body: JSON.stringify(params) });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+    skinInfo(params.mode ? params : null);
+    $("skin-status").textContent = params.mode ? "applied" : "matching removed";
+    return true;
+  } catch (e) { $("skin-status").textContent = `failed: ${e.message || e}`; return false; }
+  finally { $("skin-apply").disabled = $("skin-remove").disabled = false; }
+}
+$("skinbtn").onclick = openSkin;
+$("skinclose").onclick = closeSkin;
+$("skin-t").oninput = () => { skin.mode = "blend"; skin.t = +$("skin-t").value; updateSkin(); };
+$("skin-apply").onclick = () => postSkin(skin.mode === "custom" ? { mode: "custom", lab: skin.custom } : { mode: "blend", t: skin.t });
+$("skin-remove").onclick = async () => { if (await postSkin({ mode: null })) closeSkin(); };
+{
+  const cv = $("skin-map");
+  const pick = (e) => {
+    if (!skin.stats) return;
+    const r = cv.getBoundingClientRect();
+    const u = Math.min(Math.max((e.clientX - r.left) / r.width, 0), 1), v = Math.min(Math.max((e.clientY - r.top) / r.height, 0), 1);
+    Object.assign(skin, { mode: "custom", custom: mapToLab(u, v).map((x) => +x.toFixed(2)) });
+    updateSkin();
+  };
+  cv.onpointerdown = (e) => { cv.setPointerCapture(e.pointerId); pick(e); };
+  cv.onpointermove = (e) => { if (cv.hasPointerCapture(e.pointerId)) pick(e); };
+}
+window.addEventListener("keydown", (e) => { if (e.key === "Escape" && skin.open && $("facemodal").hidden) closeSkin(); });
 
 // ---------------------------------------------------------------- fit control
 $("smooth").oninput = () => { $("smv").textContent = Math.pow(2, +$("smooth").value).toFixed(2); };
@@ -703,6 +888,8 @@ async function onJob(j) {
   $("facefitbtn").disabled = busy || !j.can_refine || j.face_views.length < 2;
   $("stopbtn").disabled = j.status !== "fitting";
   $("expbtn").disabled = $("bakebtn").disabled = busy || !j.has_rest;
+  $("skinbtn").disabled = busy || !j.skin_available;
+  if (busy || !j.skin_available) closeSkin();  // a new bake replaces the pictures it previews
   if (j.status === "exporting") loadedFinal = null;  // reload the GLB even if it keeps its name
   $("fitbar").style.width = (j.status === "fitting" ? 100 * j.step / Math.max(1, j.total) : (j.has_rest ? 100 : 0)) + "%";
   const label = { uploaded: "Ready to fit", queued: "Waiting for GPU…", fitting: `Fitting · ${j.stage}`, fitted: "Fit complete",
@@ -799,7 +986,7 @@ function clearTextured() {
   if (!tex) return;
   restGroup.remove(tex.group);
   for (const m of [tex.body, tex.eyes]) { m.geometry.dispose(); m.material.dispose(); }
-  tex.body.material.map.dispose();
+  tex.map.dispose();  // the baked one (the body may be showing the skin-match preview instead)
   tex = null;
 }
 async function loadTextured(key, stamp) {
@@ -837,8 +1024,9 @@ async function loadTextured(key, stamp) {
     eyes.matrixAutoUpdate = false;
     body.frustumCulled = eyes.frustumCulled = false;
     const group = new THREE.Group(); group.add(body, eyes); restGroup.add(group);
-    tex = { group, body, eyes, vmap, head: h.head_joint, version: -1 };
+    tex = { group, body, eyes, map, vmap, head: h.head_joint, version: -1 };
     ownMat(body.material, "rest"); ownMat(eyes.material, "rest");
+    skinHook();
     if (showRestWhenReady) showResult();
   } catch (e) { log(`texture preview: ${e.message || e}`); }
 }

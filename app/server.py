@@ -15,6 +15,9 @@ Routes
                                     current result) when the face can't be read
   POST /api/jobs/<id>/bake       -> {"tex_res"}: texture + eyeballs, without exporting
   GET  /api/jobs/<id>/textured   -> UV-split mesh + eyeballs to show the baked texture (scripts/preview.py)
+  GET  /api/jobs/<id>/skincolor  -> {"stats": face/body skin colours (scripts/skin_match.py), "params": saved match}
+  POST /api/jobs/<id>/skincolor  -> {"mode":"blend","t"} | {"mode":"custom","lab"} | {"mode":null}: match the
+                                    face and body skin colours in albedo.png (kept for later bakes)
   POST /api/jobs/<id>/stop
   POST /api/jobs/<id>/export     -> {"tex_res","name"}
   GET  /api/jobs/<id>            -> status json
@@ -145,6 +148,7 @@ class Job:
                         rest_id=self.rest_id, texture=_texture_stamp(self.dir),
                         can_refine=(self.dir / "fit" / "coarse.npz").exists(),
                         scan_scale=self.scan_scale, stats=self.stats, files=self.files,
+                        skin_available=_skin_available(self.dir),
                         scan_name=Path(self.scan_path).name, face_views=sorted(self.face_paths))
 
 
@@ -159,6 +163,23 @@ def _texture_stamp(job_dir: Path):
         return str(stamp) if stamp >= pkg.stat().st_mtime_ns else None
     except OSError:
         return None
+
+
+def _skin_available(job_dir: Path):
+    import skin_match
+    return skin_match.available(job_dir / "fit")
+
+
+def apply_skin_match(job: Job):
+    """Re-apply the saved skin colour match to a fresh face bake (albedo_raw.png -> albedo.png)."""
+    import skin_match
+    params = load_meta(job.dir).get("skin_match")
+    if params and skin_match.available(job.dir / "fit"):
+        try:
+            tgt = skin_match.apply(job.dir / "fit", params)
+            job.add_log(f"[skin] matched to Lab {tgt}")
+        except Exception as e:  # noqa: BLE001 - keep the unmatched texture rather than fail the bake
+            job.add_log(f"[skin] match skipped: {e}")
 
 
 # ------------------------------------------------------------------ projects (job folders on disk)
@@ -370,6 +391,7 @@ def bake_textures(job: Job, tex_res):
     with GPU_LOCK:
         run_logged(job, [PY, "-W", "ignore", str(SCRIPTS / "bake_texture.py"), "scan", str(fit_dir),
                          str(job.scan_path), "--res", str(tex_res)] + face, cwd=str(SCRIPTS))
+    apply_skin_match(job)
     job.stage = "eyes"
     try:
         run_logged(job, [PY, "-W", "ignore", str(SCRIPTS / "eyes.py"), str(fit_dir)] + face, cwd=str(SCRIPTS))
@@ -589,6 +611,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, preview.textured_mesh(pkg_path), "application/octet-stream")
         if what == "hair":
             return self._get_hair(job, unquote(m.group(3) or ""), parse_qs(u.query))
+        if what == "skincolor":
+            import skin_match
+            if not skin_match.available(job.dir / "fit"):
+                return self._send(409, {"error": "bake the texture with the face pictures first"})
+            try:
+                stats = skin_match.analyse(job.dir / "fit")
+            except Exception as e:  # noqa: BLE001
+                return self._send(500, {"error": str(e)})
+            return self._send(200, {"stats": stats, "params": load_meta(job.dir).get("skin_match")})
         if what == "scan":
             return self._send(200, Path(job.scan_path).read_bytes(), "application/octet-stream")
         if what == "file" and m.group(3):
@@ -660,6 +691,37 @@ class Handler(BaseHTTPRequestHandler):
         job.add_log(f"face preset {preset['name']}")
         return self._send(200, job.to_json())
 
+    def _post_skin_color(self, jid):
+        """{"mode":"blend","t"} | {"mode":"custom","lab":[L,a,b]} | {"mode":null} (remove): rewrite albedo.png."""
+        import skin_match
+        job = self._job(jid)
+        if job is None:
+            return
+        if job.status in BUSY:
+            return self._send(409, {"error": "busy"})
+        if not skin_match.available(job.dir / "fit"):
+            return self._send(409, {"error": "bake the texture with the face pictures first"})
+        body = self._json_body()
+        try:
+            if body.get("mode") == "custom":
+                lab = [float(x) for x in body["lab"]]
+                if len(lab) != 3:
+                    raise ValueError("lab needs 3 values")
+                params = {"mode": "custom", "lab": [min(max(lab[0], 0), 100)] + lab[1:]}
+            elif body.get("mode") == "blend":
+                params = {"mode": "blend", "t": min(max(float(body.get("t", 0.5)), 0.0), 1.0)}
+            else:
+                params = None
+        except (KeyError, TypeError, ValueError) as e:
+            return self._send(400, {"error": f"bad parameters: {e}"})
+        try:
+            tgt = skin_match.apply(job.dir / "fit", params)
+        except Exception as e:  # noqa: BLE001
+            return self._send(500, {"error": str(e)})
+        save_meta(job, skin_match=params)
+        job.add_log(f"[skin] matched to Lab {tgt}" if params else "[skin] matching removed")
+        return self._send(200, job.to_json())
+
     def _post_face_folder(self):
         body = self._json_body()
         path = str(body.get("path", "")).strip().strip('"')
@@ -713,6 +775,9 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/jobs/([\w-]+)/face-preset", path)
         if m:
             return self._post_face_preset(m.group(1))
+        m = re.fullmatch(r"/api/jobs/([\w-]+)/skincolor", path)
+        if m:
+            return self._post_skin_color(m.group(1))
         m = re.fullmatch(r"/api/jobs/([\w-]+)/(fit|refine|face|stop|bake|export|open)", urlparse(self.path).path)
         if not m:
             return self._send(404, {"error": "not found"})

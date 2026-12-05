@@ -1,0 +1,168 @@
+/* geos-theme v1 — shared look for toile and its sister apps.
+   Source of truth: toile/web/theme.css. Copy this file as-is; put app-specific rules (and token overrides) in app.css.
+
+   "Modern GEOS" desktop look: dot-grid wallpaper, soft-shadow windows, quiet title bars.
+   Pastel blue accent (--acc) for actions, apricot highlight (--hl) for selection markers / focus.
+   Two themes, light (default) and dark, picked by html[data-theme]. Set it before first paint in <head>:
+     <script>document.documentElement.dataset.theme = localStorage.getItem('<app>-theme') || 'light';</script>
+   and toggle data-theme from a #theme-btn.
+
+   Expected markup:
+     body > header#menubar > .brand, .sep, nav#tabs > button(.on), .spacer, #theme-btn, .pill
+     body > main#desk > section.win > .win-title > span.box.l + span.ttl + span.box.r
+                                     + .win-status (optional) + content
+     3D view: div#view (canvas inside) + div#hud;   side panel: section.win#win-side > div#side
+     panel parts: h2, .row, .slot, .sl > .sl-h + input[type=range], .seg > button(.on), button(.small/.ghost/.reset), .mut, .mono */
+:root, html[data-theme=light] {
+  --canvas:#F4F4F0; --dot:#C7C7BF;
+  --surface:#FFFFFF; --surface-2:#F4F4EF; --field:#FFFFFF;
+  --ink:#111111; --fg:#111111; --mut:#66655F; --line:#D9D8D0;
+  --shadow:#111111;
+  --sh-sm:0 1px 2px rgba(17,17,17,.08), 0 2px 6px rgba(17,17,17,.08);
+  --sh-md:0 1px 2px rgba(17,17,17,.06), 0 6px 18px rgba(17,17,17,.10);
+  --acc:#A9BEEF; --acc-hi:#98B0EA; --acc-strong:#5E7FCC; --acc-soft:#E3EAFA; --acc-ink:#18213A;
+  --hl:#F0B27F; --hl-soft:#FBE6D5; --hl-ink:#4A2A12;
+  --ok:#16A34A; --err:#E11D48; --amber:#D97706; --violet:#7C3AED;
+  --view-bg:#E6E6E0;
+  --tip-bg:rgba(255,255,255,.97);
+}
+html[data-theme=dark] {
+  --canvas:#24262D; --dot:#3A3D46;
+  --surface:#1C1E24; --surface-2:#22252C; --field:#15171C;
+  --ink:#D9D6CB; --fg:#E8E6DF; --mut:#9A988F; --line:#30333B;
+  --shadow:#000000;
+  --sh-sm:0 1px 2px rgba(0,0,0,.35), 0 2px 6px rgba(0,0,0,.25);
+  --sh-md:0 1px 2px rgba(0,0,0,.30), 0 8px 22px rgba(0,0,0,.35);
+  --acc:#8FA7DE; --acc-hi:#A3B8E8; --acc-strong:#9DB4EC; --acc-soft:#28324A; --acc-ink:#12161F;
+  --hl:#E3A272; --hl-soft:#3D2C20; --hl-ink:#F6D3B6;
+  --ok:#3FB67B; --err:#F0506E; --amber:#F2A93B; --violet:#A78BFA;
+  --view-bg:#24272E;
+  --tip-bg:rgba(15,16,20,.95);
+}
+
+* { box-sizing:border-box; }
+body {
+  margin:0; height:100vh; overflow:hidden; display:flex; flex-direction:column; gap:12px; padding:10px 14px 16px 10px;
+  font:13px/1.4 'Space Grotesk', Inter, system-ui, 'Segoe UI', sans-serif; color:var(--fg);
+  background-color:var(--canvas);
+  background-image:radial-gradient(var(--dot) 1.25px, transparent 1.25px); background-size:14px 14px;
+  transition:background-color .2s ease;
+}
+
+/* ---------- top menu bar ---------- */
+#menubar {
+  flex:0 0 40px; display:flex; align-items:center; gap:4px; padding:0 6px 0 8px;
+  background:var(--surface); border:1.5px solid var(--ink); border-radius:10px; box-shadow:var(--sh-sm);
+}
+#menubar .brand { display:flex; align-items:center; gap:7px; font-weight:700; font-size:14px; padding:0 10px 0 4px; letter-spacing:.01em; }
+#menubar .brand svg { width:18px; height:18px; }
+#menubar .brand small { font:500 11px 'JetBrains Mono', Consolas, monospace; color:var(--mut); }
+#menubar .sep { width:1px; height:16px; background:var(--line); margin:0 6px; }
+#tabs { display:flex; gap:2px; }
+#tabs button {
+  position:relative; background:transparent; border:0; box-shadow:none;
+  font-weight:500; font-size:13px; padding:4px 11px; border-radius:6px; text-transform:lowercase;
+}
+#tabs button:hover { background:var(--surface-2); transform:none; box-shadow:none; }
+#tabs button.on { background:var(--acc-soft); font-weight:600; }
+#tabs button.on::after { content:''; position:absolute; left:11px; right:11px; bottom:1px; height:2px; border-radius:2px; background:var(--hl); }
+#menubar .spacer { flex:1; }
+.pill {
+  font:500 11px 'JetBrains Mono', Consolas, monospace; padding:3px 6px; color:var(--mut); white-space:nowrap;
+}
+#theme-btn { background:transparent; border:1px solid var(--line); box-shadow:none; padding:3px 10px; font-size:12px; font-weight:500; }
+#theme-btn:hover { background:var(--surface-2); transform:none; box-shadow:none; }
+
+/* ---------- windows ---------- */
+#desk { flex:1; min-height:0; display:flex; gap:14px; }
+.win {
+  position:relative; min-width:0; display:flex; flex-direction:column; overflow:hidden;
+  background:var(--surface); border:1.5px solid var(--ink); border-radius:12px; box-shadow:var(--sh-md);
+}
+.win-title {
+  flex:0 0 32px; display:flex; align-items:center; justify-content:center; position:relative; padding:0 10px;
+  border-bottom:1.5px solid var(--ink); background:var(--surface);
+}
+.win-title .ttl {
+  padding:0 12px; font-weight:600; font-size:11px; letter-spacing:.09em; text-transform:uppercase; color:var(--fg);
+  border:1px solid var(--mut); border-radius:999px; line-height:18px; white-space:nowrap;
+}
+/* corner ornament: a few diagonal hatches + a sparse dot cluster, drawn faintly */
+.win-title .box { position:absolute; top:50%; width:40px; height:14px; transform:translateY(-50%); opacity:.35; pointer-events:none; }
+.win-title .box.l { left:12px; } .win-title .box.r { right:12px; }
+.win-title .box::before {
+  content:''; position:absolute; top:0; width:18px; height:14px;
+  background:repeating-linear-gradient(-55deg, transparent 0 3px, var(--ink) 3px 4.5px);
+}
+.win-title .box::after {
+  content:''; position:absolute; top:1px; width:16px; height:12px;
+  background:radial-gradient(circle, var(--ink) 1px, transparent 1.3px) 0 0 / 5.5px 6px;
+}
+.win-title .box.l::before { left:0; } .win-title .box.l::after { right:0; }
+.win-title .box.r::before { right:0; } .win-title .box.r::after { left:0; }
+.win-status {
+  flex:0 0 auto; display:flex; align-items:center; gap:10px; padding:4px 10px; font:500 11px 'JetBrains Mono', Consolas, monospace;
+  color:var(--mut); background:var(--surface-2); border-bottom:1px solid var(--line);
+}
+
+#win-side { flex:0 0 340px; width:340px; }
+#view { flex:1; position:relative; min-height:0; background:var(--view-bg); }
+#view canvas { display:block; }
+
+/* ---------- side panel ---------- */
+#side { flex:1; min-height:0; overflow-y:auto; padding:4px 12px 20px; }
+.slot { border:1px solid var(--line); border-radius:8px; padding:6px 8px; margin:8px 0; background:var(--surface-2); }
+.slot .status { margin:2px 0 6px; line-height:1.35; }
+.sl { margin:4px 0 6px; }
+.sl-h { display:flex; justify-content:space-between; font-size:12px; color:var(--fg); }
+.sl input[type=range] { width:100%; margin:0; }
+details summary { cursor:pointer; margin:6px 0 2px; }
+.row .tightl { color:var(--mut); font-size:12px; }
+h1 { font-size:16px; margin:0 0 10px; }
+h1 small { color:var(--mut); font-weight:400; font-size:12px; margin-left:6px; }
+h2 {
+  display:flex; align-items:center; gap:8px; font-size:11px; font-weight:700; letter-spacing:.08em; text-transform:uppercase;
+  color:var(--fg); margin:18px 0 8px;
+}
+h2::before { content:''; width:6px; height:6px; border-radius:50%; background:var(--hl); flex:0 0 auto; }
+h2::after { content:''; flex:1; height:1px; background:var(--line); }
+.row { display:flex; align-items:center; gap:8px; margin:6px 0; flex-wrap:wrap; }
+.row label { flex:1; color:var(--fg); }
+p.mut { line-height:1.45; }
+
+select, input[type=number] {
+  font:inherit; font-size:12.5px; background:var(--field); color:var(--fg); border:1.5px solid var(--ink); border-radius:6px; padding:4px 6px;
+}
+select:focus, input[type=number]:focus { outline:2px solid var(--acc-strong); outline-offset:1px; }
+button {
+  font:inherit; font-weight:600; background:var(--acc); color:var(--acc-ink); border:1.5px solid var(--ink); border-radius:8px;
+  padding:6px 12px; cursor:pointer; box-shadow:0 1px 2px rgba(17,17,17,.10);
+  transition:background-color .12s ease, box-shadow .12s ease, transform .08s ease;
+}
+#theme-btn, #tabs button { color:var(--fg) !important; }
+button:hover:not(:disabled) { background:var(--acc-hi); box-shadow:var(--sh-sm); }
+button:active:not(:disabled) { transform:translateY(1px); box-shadow:none; }
+button:focus-visible { outline:2px solid var(--hl); outline-offset:2px; }
+button:disabled { opacity:.4; cursor:default; }
+button.small { padding:3px 10px; font-size:12px; }
+button.ghost, button.reset { background:var(--surface-2) !important; color:var(--fg) !important; }
+button.ghost:hover:not(:disabled), button.reset:hover:not(:disabled) { background:var(--hl-soft) !important; }
+.mut { color:var(--mut); font-size:12px; }
+.seg { display:flex; border:1.5px solid var(--ink); border-radius:8px; overflow:hidden; box-shadow:0 1px 2px rgba(17,17,17,.08); }
+.seg button { flex:1; background:transparent; color:var(--mut); border:0; border-radius:0; box-shadow:none; font-weight:500; padding:6px 4px; }
+.seg button:hover:not(:disabled) { background:var(--surface-2); box-shadow:none; transform:none; }
+.seg button.on, .seg button.on:hover:not(:disabled) { background:var(--acc-soft); color:var(--fg); font-weight:600; box-shadow:inset 0 -2px 0 var(--hl); }
+.small { font-size:11px; }
+.mono { font-family:'JetBrains Mono', Consolas, monospace; font-size:11.5px; min-width:56px; text-align:right; }
+input[type=range] { accent-color:var(--hl); }
+input[type=checkbox] { accent-color:var(--acc-strong); }
+.lbl { color:#fff; background:rgba(17,17,17,.78); padding:0 5px; border-radius:4px; font:10px/14px 'JetBrains Mono', Consolas, monospace; white-space:nowrap; }
+#hud {
+  position:absolute; left:10px; top:10px; color:var(--fg); font:500 11px/1.5 'JetBrains Mono', Consolas, monospace; pointer-events:none; white-space:pre;
+  background:var(--surface); border:1.5px solid var(--ink); border-radius:6px; padding:3px 8px; box-shadow:var(--sh-sm); opacity:.92;
+}
+
+.js-err { flex:0 0 auto; background:var(--err); color:#fff; border:1.5px solid var(--ink); border-radius:8px; padding:4px 10px; font:600 12px 'JetBrains Mono', Consolas, monospace; box-shadow:var(--sh-sm); }
+::-webkit-scrollbar { width:8px; height:8px; }
+::-webkit-scrollbar-track { background:transparent; }
+::-webkit-scrollbar-thumb { background:var(--dot); border-radius:999px; border:2px solid var(--surface); }
