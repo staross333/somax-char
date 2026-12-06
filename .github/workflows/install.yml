@@ -25,6 +25,6 @@ jobs:
         shell: cmd
         run: .venv\Scripts\python.exe -W ignore scripts\check_install.py
 
-      - name: install.bat again (already installed: should skip and succeed)
+      - name: "install.bat again (already installed, should skip and succeed)"
         shell: cmd
         run: call install.bat cpu
