@@ -28,6 +28,9 @@ ap.add_argument("source", help="scan .glb or image")
 ap.add_argument("--res", type=int, default=2048)
 ap.add_argument("--ray_dist", type=float, default=0.03, help="max fit-to-scan distance searched (m)")
 ap.add_argument("--height_range", type=float, default=0.02, help="height map range +- (m)")
+ap.add_argument("--tilt_smooth", type=int, default=6, help="mesh smoothing passes for the regional normal-tilt check")
+ap.add_argument("--steep_lo", type=float, default=0.2, help="regional share of >30 deg texels where detail starts fading")
+ap.add_argument("--steep_hi", type=float, default=0.4, help="... and where it is gone")
 ap.add_argument("--face", help="face_reader.py's face.json (its crops next to it): project the head's colour "
                                "from the front + profile pictures (scan mode)")
 args = ap.parse_args()
@@ -483,6 +486,43 @@ if args.mode == "scan":
     hn = (svn_t[corners] * w[..., None]).sum(1)
     hn = hn / hn.norm(dim=1, keepdim=True).clamp(min=1e-9)
     fade = ((0.025 - best_t) / 0.01).clamp(0, 1)[:, None]
+    # sanity: real skin detail tilts the normal moderately. In folds (under the chin, armpits) the ray
+    # lands on the wrong layer or on the scan's noisy fused surface, giving normals 70-180 deg off that
+    # flip texel to texel (dark speckle after export). Distrust them: fade out between 50 and 75 deg.
+    cos_dev = (hn * N).sum(1)
+    c_lo, c_hi = float(np.cos(np.radians(75))), float(np.cos(np.radians(50)))
+    trust = ((cos_dev - c_lo) / (c_hi - c_lo)).clamp(0, 1)
+    trust = trust * trust * (3 - 2 * trust)
+    # ...and by neighbourhood: the fit already follows the scan at the cm scale, so detail normals
+    # averaged over a few cm should agree with the fit normal. Where they don't (crumpled/fused scan
+    # surface in a fold) the texels can each be < 45 deg off yet form a crumpled patch: fade the region.
+    # (weighted by the detail mask so far: hands / mouth / far-from-scan texels are dropped anyway and
+    # must not drag their neighbours down)
+    tilt = (cos_dev < float(np.cos(np.radians(30)))).cpu().numpy().astype(np.float64)  # "steep" texel
+    tw = fade[:, 0].cpu().numpy().astype(np.float64)
+    nv = len(verts)
+    vs = np.zeros(nv); vw = np.zeros(nv)
+    for k in range(3):
+        np.add.at(vs, tv[:, k], tilt * tw * bary_px[:, k]); np.add.at(vw, tv[:, k], tw * bary_px[:, k])
+    e = np.concatenate([tri_v[:, [0, 1]], tri_v[:, [1, 2]], tri_v[:, [2, 0]]])
+    import scipy.sparse as sp
+    adj = sp.coo_matrix((np.ones(len(e) * 2), (np.r_[e[:, 0], e[:, 1]], np.r_[e[:, 1], e[:, 0]])), shape=(nv, nv)).tocsr()
+    adj.data[:] = 1.0
+    deg = np.asarray(adj.sum(1)).ravel() + 1
+    for _ in range(args.tilt_smooth):  # smooth sums and weights alike (normalised convolution)
+        vs, vw = (adj @ vs + vs) / deg, (adj @ vw + vw) / deg
+    vtilt = vs / np.maximum(vw, 1e-9)
+    rtilt = (vtilt[tv] * bary_px).sum(1)
+    r_lo, r_hi = args.steep_lo, args.steep_hi  # share of steep texels around: keep below lo, drop above hi
+    rtrust = np.clip((r_hi - rtilt) / (r_hi - r_lo), 0, 1)
+    rtrust = rtrust * rtrust * (3 - 2 * rtrust)
+    pct = np.percentile(rtilt[tw > 0.5], [50, 90, 99, 99.9]) * 100
+    print("regional share of >30 deg texels p50/p90/p99/p99.9 (%):", " ".join(f"{x:.1f}" for x in pct))
+    trust = trust * T(rtrust)
+    fade = fade * trust[:, None]
+    live = T(tw > 0.5, torch.bool)
+    print(f"normal sanity: {float((trust[live] < 1).float().mean()) * 100:.2f}% of detail texels faded "
+          f"({float((trust[live] == 0).float().mean()) * 100:.2f}% fully)")
     if "mid_free" in pkg.files:  # no detail on hands / inner mouth+eyes (their shape is SOMA's, not the scan's)
         fade = fade * T((pkg["mid_free"][tv] * bary_px).sum(1))[:, None].clamp(0, 1) ** 2
     _, bag_verts = _load_neutral_meta()
@@ -494,6 +534,12 @@ if args.mode == "scan":
         fade = fade * T((1.0 - ha).astype(np.float32))[:, None]
     hn = hn * fade + N * (1 - fade)
     hn = hn / hn.norm(dim=1, keepdim=True).clamp(min=1e-9)
+    # and cap what is left at 45 deg off the fit normal
+    c_max = float(np.cos(np.radians(45)))
+    cd = (hn * N).sum(1, keepdim=True)
+    perp = hn - N * cd
+    perp = perp / perp.norm(dim=1, keepdim=True).clamp(min=1e-9)
+    hn = torch.where(cd < c_max, N * c_max + perp * float(np.sin(np.radians(45))), hn)
     hr = args.height_range
     hgt = (best_h * fade[:, 0]).clamp(-hr, hr)
     h16 = ((hgt / hr) * 0.5 + 0.5) * 65535

@@ -11,11 +11,15 @@ fill mostly fall outside it.
 apply() moves every texel toward a target skin colour:
   source  = lerp(body, face, region)              (the skin colour the texel's region was measured to have)
   weight  = lerp(w_body, w_face, region) * chroma ramp
-            w_r = 1 inside 2 sigma of region r's a*b* ellipse, Gaussian fall-off outside (1 sigma wide)
+            w_r = 1 inside `tol` sigma of region r's a*b* ellipse, Gaussian fall-off outside (1 sigma wide)
             chroma ramp: 0 below C* 4, 1 above C* 10 (greys have no meaningful hue)
+  even out (optional): Lab -= even * weight * (local skin mean - source)
+            local skin mean = weight-normalised blur (3 box passes, radius 1% of the atlas): removes the
+            large-scale tone patches the photo lighting leaves on the face, keeps pores, freckles, shading detail
   L*      += weight * (L* * target.L / source.L - L*)   (ratio: keeps shading and detail)
   a*, b*  += weight * (target.ab - source.ab)
-Target: {"mode": "blend", "t": 0..1} = lerp(body, face, t) in Lab, or {"mode": "custom", "lab": [L, a, b]}.
+Target: {"mode": "blend", "t": 0..1} = lerp(body, face, t) in Lab, or {"mode": "custom", "lab": [L, a, b]};
+plus optional "tol" (mask tolerance in sigma, default 2) and "even" (0..1, default 0).
 
 The web page (index.html, "Match skin") repeats the mask and the shift in JS for its live preview; keep the two
 in step.
@@ -32,7 +36,9 @@ _M = np.array([[0.4124564, 0.3575761, 0.1804375],
                [0.0193339, 0.1191920, 0.9503041]], np.float32)
 _WHITE = np.array([0.95047, 1.0, 1.08883], np.float32)
 _EPS, _KAPPA = 216 / 24389, 24389 / 27
-CORE_SIGMA = 2.0  # mask is 1 inside this many standard deviations of the region's skin ellipse
+CORE_SIGMA = 2.0  # default tol: mask is 1 inside this many standard deviations of the region's skin ellipse
+TOL_RANGE = (0.5, 6.0)
+EVEN_RADIUS = 0.01  # even-out blur: box radius as a fraction of the atlas width (3 passes ~ Gaussian)
 
 
 def srgb_to_lab(rgb):
@@ -119,10 +125,30 @@ def target_lab(st, params):
     return (1 - t) * np.asarray(st["body"]["lab"], np.float32) + t * np.asarray(st["face"]["lab"], np.float32)
 
 
-def _ellipse_weight(ab, c):
+def _ellipse_weight(ab, c, tol=CORE_SIGMA):
     d = ab - np.asarray(c["ab_mean"], np.float32)
     d2 = (d @ np.asarray(c["ab_icov"], np.float32) * d).sum(-1)
-    return np.exp(-0.5 * np.maximum(np.sqrt(d2) - CORE_SIGMA, 0) ** 2)
+    return np.exp(-0.5 * np.maximum(np.sqrt(d2) - tol, 0) ** 2)
+
+
+def tolerance(params):
+    return float(np.clip((params or {}).get("tol", CORE_SIGMA), *TOL_RANGE))
+
+
+def weights(lab, a, st, tol=CORE_SIGMA):
+    """(H,W) skin mask: lerp of the two regions' ellipse weights, times the chroma ramp."""
+    ab = lab[..., 1:]
+    w = (1 - a) * _ellipse_weight(ab, st["body"], tol) + a * _ellipse_weight(ab, st["face"], tol)
+    return w * np.clip((np.hypot(ab[..., 0], ab[..., 1]) - 4) / 6, 0, 1)
+
+
+def local_mean(lab, w):
+    """Weight-normalised local mean of `lab` over skin texels (3 replicate-border box passes)."""
+    r = max(1, round(lab.shape[1] * EVEN_RADIUS))
+    acc = np.concatenate([lab * w[..., None], w[..., None]], -1).astype(np.float32)
+    for _ in range(3):
+        acc = cv2.blur(acc, (2 * r + 1, 2 * r + 1), borderType=cv2.BORDER_REPLICATE)
+    return acc[..., :3] / np.maximum(acc[..., 3:], 1e-4)
 
 
 def apply(fit_dir, params):
@@ -134,13 +160,14 @@ def apply(fit_dir, params):
     st = analyse(fd)
     raw, a, _ = _read(fd)
     lab = srgb_to_lab(raw.astype(np.float32) / 255)
-    a = a[..., None]
     face, body = np.asarray(st["face"]["lab"], np.float32), np.asarray(st["body"]["lab"], np.float32)
     tgt = target_lab(st, params)
-    src = (1 - a) * body + a * face
-    ab = lab[..., 1:]
-    w = (1 - a[..., 0]) * _ellipse_weight(ab, st["body"]) + a[..., 0] * _ellipse_weight(ab, st["face"])
-    w = (w * np.clip((np.hypot(ab[..., 0], ab[..., 1]) - 4) / 6, 0, 1))[..., None]
+    src = (1 - a[..., None]) * body + a[..., None] * face
+    w = weights(lab, a, st, tolerance(params))
+    even = float(np.clip(params.get("even", 0.0), 0, 1))
+    if even > 0:
+        lab = lab - (even * w)[..., None] * (local_mean(lab, w) - src)
+    w = w[..., None]
     out = lab.copy()
     out[..., :1] += w * (lab[..., :1] * (tgt[0] / np.maximum(src[..., :1], 1)) - lab[..., :1])
     out[..., 1:] += w * (tgt[1:] - src[..., 1:])
@@ -156,6 +183,8 @@ if __name__ == "__main__":
     ap.add_argument("fit_dir")
     ap.add_argument("--t", type=float, help="blend: 0 = body colour, 1 = face colour")
     ap.add_argument("--lab", type=float, nargs=3, help="custom target L a b")
+    ap.add_argument("--tol", type=float, default=CORE_SIGMA, help="mask tolerance (sigma of the skin ellipse)")
+    ap.add_argument("--even", type=float, default=0.0, help="even out large-scale tone patches, 0..1")
     ap.add_argument("--reset", action="store_true", help="write the unmatched albedo back")
     args = ap.parse_args()
     print(json.dumps(analyse(args.fit_dir), indent=1))
@@ -163,4 +192,4 @@ if __name__ == "__main__":
         apply(args.fit_dir, None)
     elif args.lab or args.t is not None:
         p = {"mode": "custom", "lab": args.lab} if args.lab else {"mode": "blend", "t": args.t}
-        print("target", apply(args.fit_dir, p))
+        print("target", apply(args.fit_dir, {**p, "tol": args.tol, "even": args.even}))

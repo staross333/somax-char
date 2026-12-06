@@ -11,7 +11,9 @@ from pathlib import Path
 import numpy as np
 
 ANIM_DIR = Path(__file__).resolve().parent.parent / "data" / "anims"
-CLIPS = ("idle", "walk", "dance")
+CLIPS = ("walk", "dance", "dance_jazz", "dance_party", "sweep", "walk_stop_turn", "legs_shake",
+         "squat", "box_jump")
+REST_JOINTS = ("LeftEye", "RightEye")  # local rotation from the character's bind pose, not from the clip
 
 
 def parse_bvh(path):
@@ -102,6 +104,9 @@ def clip_world(path, bind_world, names, fps=30, in_place=False):
                 pos[:, "XYZ".index(ch[0])] = v
         n, p = jt["name"], jt["parent"]
         ci = pidx.get(n)
+        if n in REST_JOINTS and ci is not None and p >= 0 and joints[p]["name"] in pidx:
+            # the mocap's eye neutral is ~14 deg off the character's (eyes rolled up): keep them where the fit put them
+            R = np.broadcast_to((np.linalg.inv(bw[pidx[joints[p]["name"]]]) @ bw[ci])[:3, :3], (F, 3, 3))
         if pos is not None and n != "Root":
             t = pos * 0.01 * tscale
         elif ci is not None and p >= 0 and joints[p]["name"] in pidx:

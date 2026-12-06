@@ -24,6 +24,7 @@ Routes
   GET  /api/jobs/<id>/frame      -> latest fit vertices (float32 LE, Vx3); header X-Frame-Id
   GET  /api/jobs/<id>/faces      -> int32 triangles (Fx3)
   GET  /api/jobs/<id>/rest       -> float32 rest-pose vertices
+  GET  /api/jobs/<id>/dist       -> float32 (V) signed distance fit -> scan of the last fit's mid mesh, metres (NaN: not fitted)
   GET  /api/jobs/<id>/file/<n>   -> download a result file
   GET  /api/hairs                -> HairDeck hair files in data/hair
   GET  /api/jobs/<id>/hair/<n>?size=&up=&forward=&collide= -> that hair fitted on the job's head (see scripts/hair.py)
@@ -50,7 +51,8 @@ JOBS.mkdir(exist_ok=True)
 sys.path.insert(0, str(SCRIPTS))
 os.chdir(SCRIPTS)  # fit modules use relative imports of each other
 
-BLENDER = os.environ.get("BLENDER", r"D:\Program Files\Blender Foundation\Blender 5.2\blender.exe")
+BLENDER_CFG = ROOT / "data" / "blender.json"  # Blender path set from the UI ("set Blender path")
+EXPORT_FORMATS = ("fbx", "glb", "blend")
 PY = sys.executable
 GPU_LOCK = threading.Lock()
 BUSY = ("queued", "fitting", "baking", "exporting")
@@ -70,6 +72,27 @@ def face_folders():
     except (OSError, ValueError, KeyError, TypeError):
         extra = []
     return [str(FACES_DEFAULT)] + [f for f in extra if Path(f) != FACES_DEFAULT]
+
+
+def blender_path():
+    """blender.exe: the path set in the UI, else the BLENDER env var, else the usual install folder."""
+    try:
+        p = json.loads(BLENDER_CFG.read_text())["path"]
+        if p:
+            return p
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return os.environ.get("BLENDER", r"D:\Program Files\Blender Foundation\Blender 5.2\blender.exe")
+
+
+def blender_found(p=None):
+    p = Path(p or blender_path())
+    return p.is_file()
+
+
+def save_blender_path(p):
+    BLENDER_CFG.parent.mkdir(parents=True, exist_ok=True)
+    BLENDER_CFG.write_text(json.dumps({"path": p}, indent=1))
 
 
 def save_face_folders(folders):
@@ -199,6 +222,23 @@ def save_meta(job: Job, **kw):
     (job.dir / "job.json").write_text(json.dumps(meta, indent=1))
 
 
+def clean_hair(h):
+    """Hair settings from the page -> what job.json keeps (None: no hair). Fit values are clamped like /hair."""
+    if not isinstance(h, dict) or not h.get("name"):
+        return None
+
+    def num(key, default, lo, hi):
+        try:
+            return min(max(float(h.get(key, default)), lo), hi)
+        except (TypeError, ValueError):
+            return default
+    return dict(name=str(h["name"]), size=num("size", 1.0, 0.6, 1.5), up=num("up", 0.0, -0.1, 0.1),
+                forward=num("forward", 0.0, -0.1, 0.1), collide=bool(h.get("collide", True)),
+                # viewer-only (spring simulation), restored with the project
+                physics=bool(h.get("physics", True)), stiffness=num("stiffness", 0.0, -3, 3),
+                gravity=num("gravity", 0.8, 0, 1.5))
+
+
 def _scan_file(d: Path):
     return next((f for f in sorted(d.glob("scan.*")) if f.suffix.lower() in ALLOWED_EXT), None)
 
@@ -214,10 +254,15 @@ def list_projects():
         stamps = [p.stat().st_mtime for p in (d, fit, exp, fit / "package.npz") if p.exists()]
         live = JOBS_BY_ID.get(d.name)
         out.append(dict(id=d.name, scan_name=meta.get("scan_name", scan.name), modified=max(stamps),
-                        fitted=(fit / "package.npz").exists(), exported=any(exp.glob("*.glb")) if exp.exists() else False,
+                        fitted=(fit / "package.npz").exists(), exported=_has_export(d),
                         faces=len(list(d.glob("face_front.*"))) + len(list(d.glob("face_profile.*"))),
                         name=meta.get("export", {}).get("name"), status=live.status if live else None))
     return sorted(out, key=lambda p: -p["modified"])
+
+
+def _has_export(d: Path):
+    exp = d / "export"
+    return exp.is_dir() and any(f.suffix in {".fbx", ".glb", ".blend"} for f in exp.iterdir())
 
 
 def open_job(jid: str) -> Job:
@@ -246,7 +291,7 @@ def open_job(jid: str) -> Job:
             job.scan_scale = float(np.load(fit / "params.npz")["scan_scale"])
         job.stats = meta.get("stats")
         job.face_used = meta.get("face_used", (fit / "face.json").exists())
-        job.status = "done" if (d / "export").exists() and any((d / "export").glob("*.glb")) else "fitted"
+        job.status = "done" if _has_export(d) else "fitted"
     job.files = _list_files(job)
     job.add_log(f"opened project {jid} ({meta.get('scan_name', scan.name)})")
     JOBS_BY_ID[jid] = job
@@ -312,6 +357,7 @@ def fit_worker(job: Job, height, quality, smoothness, symmetry, face_detail, rem
             # triangle list is needed before the first live frame
             if job.faces is None:
                 job.faces = _soma_faces()
+            (job.dir / "fit" / "dist.npy").unlink(missing_ok=True)  # written again with the new result
             res = fit_scan.run_fit(job.scan_path, job.dir / "fit", height=height, quality=quality,
                                    smoothness=smoothness, symmetry=symmetry, face_detail=face_detail,
                                    remove_internal=remove_internal, detail_only=detail_only,
@@ -413,20 +459,41 @@ def bake_worker(job: Job, tex_res, status_after):
         job.add_log("ERROR: " + repr(e))
 
 
-def export_worker(job: Job, tex_res, name):
+def export_worker(job: Job, tex_res, name, formats):
     job.status = "exporting"
     try:
         fit_dir = job.dir / "fit"
         exp_dir = job.dir / "export"
         exp_dir.mkdir(exist_ok=True)
+        for f in exp_dir.iterdir():  # only this export's files are listed afterwards
+            if f.is_file() and f.suffix in {".fbx", ".glb", ".blend", ".blend1"}:
+                f.unlink()
         bake_textures(job, tex_res)
+        hair_args = []
+        hair_npz = fit_dir / "hair_export.npz"
+        hair_npz.unlink(missing_ok=True)
+        h = load_meta(job.dir).get("hair")
+        if h:
+            import numpy as np
+            import hair
+            job.stage = "hair"
+            if h["name"] not in hair.list_hairs():
+                job.add_log(f"[hair] {h['name']} is no longer in data/hair: exported without hair")
+            else:
+                hair.export_npz(hair_npz, h["name"], fit_dir / "package.npz",
+                                np.frombuffer(_soma_faces()["mid"], np.int32), size=h["size"], up=h["up"],
+                                forward=h["forward"], collide=h["collide"])
+                hair_args = ["--hair", str(hair_npz)]
+                job.add_log(f"[hair] {h['name']}")
         job.stage = "blender"
-        if not Path(BLENDER).exists():
-            raise RuntimeError(f"Blender not found at {BLENDER} (set BLENDER env var)")
-        run_logged(job, [BLENDER, "-b", "--factory-startup", "-P", str(SCRIPTS / "blender_export.py"), "--",
+        blender = blender_path()
+        if not blender_found(blender):
+            raise RuntimeError(f"Blender not found at {blender} (use 'set Blender path' under Export)")
+        run_logged(job, [blender, "-b", "--factory-startup", "-P", str(SCRIPTS / "blender_export.py"), "--",
                          str(fit_dir / "package.npz"), str(fit_dir / "albedo.png"),
-                         str(exp_dir / f"{name}.fbx"), name]
-                   + (["--detail", str(fit_dir / "detail_bake.npz")] if (fit_dir / "detail_bake.npz").exists() else []),
+                         str(exp_dir / f"{name}.fbx"), name, "--formats", ",".join(formats)]
+                   + (["--detail", str(fit_dir / "detail_bake.npz")] if (fit_dir / "detail_bake.npz").exists() else [])
+                   + hair_args,
                    cwd=str(exp_dir))
         job.files = _list_files(job)
         job.status = "done"
@@ -549,6 +616,8 @@ class Handler(BaseHTTPRequestHandler):
                                               for n, e in hair.list_hairs().items()]})
         if p == "/api/projects":
             return self._send(200, {"projects": list_projects()})
+        if p == "/api/blender":
+            return self._send(200, {"path": blender_path(), "found": blender_found()})
         if p == "/api/face-presets":
             presets = face_presets()
             return self._send(200, {"presets": presets, "folders": [
@@ -589,6 +658,12 @@ class Handler(BaseHTTPRequestHandler):
             if job.rest is None:
                 return self._send(204)
             return self._send(200, job.rest, "application/octet-stream")
+        if what == "dist":
+            f = job.dir / "fit" / "dist.npy"
+            if job.status in BUSY or not f.exists():  # mid-fit it would belong to the previous result
+                return self._send(204)
+            import numpy as np
+            return self._send(200, np.load(f).astype("<f4").tobytes(), "application/octet-stream")
         if what in ("skin", "anim"):
             pkg_path = job.dir / "fit" / "package.npz"
             if not pkg_path.exists():
@@ -652,6 +727,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(500, {"error": f"{type(e).__name__}: {e}"})
         return self._send(200, body, "application/octet-stream")
 
+    def _post_hair(self, jid):
+        """Hair settings of the project ({"name": ""} or null: no hair), kept in job.json for reopening and export."""
+        job = self._job(jid)
+        if job is None:
+            return
+        hair = clean_hair(self._json_body())
+        save_meta(job, hair=hair)
+        return self._send(200, {"hair": hair})
+
     def _put_face(self, jid, query):
         job = self._job(jid)
         if job is None:
@@ -692,7 +776,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._send(200, job.to_json())
 
     def _post_skin_color(self, jid):
-        """{"mode":"blend","t"} | {"mode":"custom","lab":[L,a,b]} | {"mode":null} (remove): rewrite albedo.png."""
+        """{"mode":"blend","t"} | {"mode":"custom","lab":[L,a,b]} | {"mode":null} (remove): rewrite albedo.png.
+        Matches also take "tol" (mask tolerance, sigma) and "even" (0..1), see skin_match."""
         import skin_match
         job = self._job(jid)
         if job is None:
@@ -712,6 +797,9 @@ class Handler(BaseHTTPRequestHandler):
                 params = {"mode": "blend", "t": min(max(float(body.get("t", 0.5)), 0.0), 1.0)}
             else:
                 params = None
+            if params:
+                params["tol"] = round(skin_match.tolerance(body), 2)
+                params["even"] = round(min(max(float(body.get("even", 0.0)), 0.0), 1.0), 2)
         except (KeyError, TypeError, ValueError) as e:
             return self._send(400, {"error": f"bad parameters: {e}"})
         try:
@@ -772,12 +860,23 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/api/face-folders":
             return self._post_face_folder()
+        if path == "/api/blender":
+            p = str(self._json_body().get("path") or "").strip().strip('"')
+            if p and Path(p).is_dir():  # the install folder: the exe inside it
+                p = str(Path(p) / ("blender.exe" if os.name == "nt" else "blender"))
+            if not blender_found(p):
+                return self._send(400, {"error": f"no Blender at {p or '(empty)'}"})
+            save_blender_path(p)
+            return self._send(200, {"path": p, "found": True})
         m = re.fullmatch(r"/api/jobs/([\w-]+)/face-preset", path)
         if m:
             return self._post_face_preset(m.group(1))
         m = re.fullmatch(r"/api/jobs/([\w-]+)/skincolor", path)
         if m:
             return self._post_skin_color(m.group(1))
+        m = re.fullmatch(r"/api/jobs/([\w-]+)/hair", path)
+        if m:
+            return self._post_hair(m.group(1))
         m = re.fullmatch(r"/api/jobs/([\w-]+)/(fit|refine|face|stop|bake|export|open)", urlparse(self.path).path)
         if not m:
             return self._send(404, {"error": "not found"})
@@ -828,9 +927,16 @@ class Handler(BaseHTTPRequestHandler):
                 threading.Thread(target=bake_worker, daemon=True, args=(job, tex_res, after)).start()
             else:
                 name = re.sub(r"[^\w-]", "_", body.get("name") or "Character")[:40] or "Character"
-                save_meta(job, export=dict(name=name, tex_res=tex_res))
+                formats = [f for f in EXPORT_FORMATS if f in (body.get("formats") or EXPORT_FORMATS)]
+                if not formats:
+                    return self._send(400, {"error": "tick at least one format"})
+                if not blender_found():
+                    return self._send(409, {"error": "blender not found", "blender": blender_path()})
+                if "hair" in body:
+                    save_meta(job, hair=clean_hair(body["hair"]))
+                save_meta(job, export=dict(name=name, tex_res=tex_res, formats=formats))
                 job.status = "queued"
-                threading.Thread(target=export_worker, daemon=True, args=(job, tex_res, name)).start()
+                threading.Thread(target=export_worker, daemon=True, args=(job, tex_res, name, formats)).start()
         return self._send(200, job.to_json())
 
 

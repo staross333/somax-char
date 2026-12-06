@@ -325,6 +325,26 @@ def build(name, pkg_path, triangles, size=1.0, up=0.0, forward=0.0, collide=True
     position f32 (V,3), linear colour f32 (V,3), triangles u32 (F,3), chain i32 (V), segment u32 (V),
     neighbour segment u32 (V), chain weight f32 (V), segment share f32 (V).
     size / up / forward (metres): manual corrections on top of the automatic head fit."""
+    header, arrays = build_arrays(name, pkg_path, triangles, size, up, forward, collide)
+    js = json.dumps(header).encode()
+    js += b" " * (-len(js) % 4)
+    return struct.pack("<I", len(js)) + js + b"".join(a.tobytes() for a in arrays.values())
+
+
+def export_npz(out_path, name, pkg_path, triangles, size=1.0, up=0.0, forward=0.0, collide=True):
+    """The same hair for the Blender export (blender_export.py --hair): the arrays of build(), plus the chain joints
+    flattened (chain_joints (K,3), chain_start (C+1)) and their stiffness."""
+    header, arrays = build_arrays(name, pkg_path, triangles, size, up, forward, collide)
+    joints = [np.asarray(c["joints"], np.float32).reshape(-1, 3) for c in header["chains"]]
+    np.savez(out_path, **arrays, head_joint=header["head_joint"],
+             chain_joints=np.concatenate(joints) if joints else np.zeros((0, 3), np.float32),
+             chain_start=np.r_[0, np.cumsum([len(j) for j in joints])].astype(np.int32),
+             chain_stiffness=np.array([c["stiffness"] for c in header["chains"]], np.float32))
+    return header
+
+
+def build_arrays(name, pkg_path, triangles, size=1.0, up=0.0, forward=0.0, collide=True):
+    """(JSON header, {name: little-endian array} in build()'s byte order)"""
     mesh, cards, chains, stiffness, stiff_source = load_hair(name)
     pkg = np.load(pkg_path)
     V = pkg["mid_verts"].astype(np.float64)
@@ -380,8 +400,6 @@ def build(name, pkg_path, triangles, size=1.0, up=0.0, forward=0.0, collide=True
         fit=dict(centre=head_c.round(4).tolist(), radii=head_r.round(4).tolist(),
                  scale=(head_r / PROXY_R).round(3).tolist(), median_error_mm=round(fit_err * 1000, 2),
                  rings_pushed=n_pushed))
-    js = json.dumps(header).encode()
-    js += b" " * (-len(js) % 4)
-    buffers = [pos.astype("<f4"), mesh["color"].astype("<f4"), mesh["idx"].astype("<u4"), ch.astype("<i4"),
-               seg.astype("<u4"), seg2.astype("<u4"), w.astype("<f4"), alpha.astype("<f4")]
-    return struct.pack("<I", len(js)) + js + b"".join(b.tobytes() for b in buffers)
+    return header, dict(pos=pos.astype("<f4"), color=mesh["color"].astype("<f4"), idx=mesh["idx"].astype("<u4"),
+                        chain=ch.astype("<i4"), seg=seg.astype("<u4"), seg2=seg2.astype("<u4"), w=w.astype("<f4"),
+                        alpha=alpha.astype("<f4"))

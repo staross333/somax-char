@@ -33,6 +33,12 @@ input[type=text]:focus { outline:2px solid var(--acc-strong); outline-offset:1px
 }
 #files a { display:block; color:var(--acc-strong); text-decoration:none; padding:2px 0; font-weight:600; }
 #files a:hover { text-decoration:underline; }
+.row.expfmt { gap:14px; }
+.row.expfmt > label { flex:0 0 auto; display:flex; align-items:center; gap:4px; cursor:pointer; }
+.row.blender-path[hidden] { display:none; }
+.minilink { color:var(--mut); font-size:12px; text-decoration:none; }
+.minilink:hover { color:var(--acc-strong); text-decoration:underline; }
+#blendernote { flex:1; }
 input[type=color] { width:34px; height:22px; padding:0 2px; border:1.5px solid var(--ink); background:var(--field); border-radius:4px; }
 kbd { font:11px 'JetBrains Mono', Consolas, monospace; color:var(--mut); }
 code { font:11.5px 'JetBrains Mono', Consolas, monospace; background:var(--surface-2); padding:0 3px; border-radius:3px; }
@@ -44,6 +50,7 @@ code { font:11.5px 'JetBrains Mono', Consolas, monospace; background:var(--surfa
   background:var(--surface); border:1.5px solid var(--ink); border-radius:6px; padding:3px 8px 3px 0; box-shadow:var(--sh-sm); opacity:.92;
 }
 #legend span { display:inline-block; width:10px; height:10px; border-radius:2px; border:1px solid var(--ink); margin:0 4px 0 10px; vertical-align:-1px; }
+#legend span.dbar { width:120px; margin:0 6px; }
 
 /* viewport header (Blender-like): icon toggles, each with an optional ▾ popover */
 #vpbar { position:absolute; right:10px; top:10px; display:flex; gap:6px; z-index:5; user-select:none; }

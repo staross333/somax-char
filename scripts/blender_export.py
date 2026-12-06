@@ -1,9 +1,13 @@
 """Run inside Blender:
-  blender -b -P blender_export.py -- <package.npz> <albedo.png> <out.fbx> <name> [--verify] [--detail detail_bake.npz]
+  blender -b -P blender_export.py -- <package.npz> <albedo.png> <out.fbx> <name> [--verify]
+      [--detail detail_bake.npz] [--hair hair_export.npz] [--formats fbx,glb,blend]
 
 Builds one armature (78 public SOMA joints) + 3 skinned LOD meshes from a fit package,
-assigns a single material with the baked albedo, exports FBX (+ .blend), and with
+assigns a single material with the baked albedo, exports FBX + GLB + .blend (or the --formats subset), and with
 --verify re-imports the FBX, poses a few bones and renders a check image.
+--hair (hair.export_npz): the hair cards as one more mesh, skinned to the head and to one bone per
+spring-chain segment (Hair<chain>_<segment>, parented to Head), the way the web viewer drives them.
+The .blend opens in the A-pose (an <name>_APose action); the clips stay on the NLA tracks.
 """
 import math
 import sys
@@ -15,7 +19,9 @@ from mathutils import Matrix, Vector
 
 argv = sys.argv[sys.argv.index("--") + 1:]
 pkg_path, tex_path, fbx_path, name = argv[:4]
-verify = "--verify" in argv
+fbx_path = str(Path(fbx_path).resolve())
+formats = set(argv[argv.index("--formats") + 1].split(",")) if "--formats" in argv else {"fbx", "glb", "blend"}
+verify = "--verify" in argv and "fbx" in formats
 pkg = np.load(pkg_path)
 out_dir = Path(fbx_path).parent
 out_dir.mkdir(parents=True, exist_ok=True)
@@ -78,7 +84,10 @@ mat.use_nodes = True
 nt = mat.node_tree
 bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
 img_node = nt.nodes.new("ShaderNodeTexImage")
-img_node.image = bpy.data.images.load(str(Path(tex_path).resolve()))
+# every texture the .blend uses sits next to it (paths made relative on save): the folder can be moved
+albedo_out = out_dir / f"{name}_albedo.png"
+albedo_out.write_bytes(Path(tex_path).read_bytes())
+img_node.image = bpy.data.images.load(str(albedo_out.resolve()))
 nt.links.new(img_node.outputs[0], bsdf.inputs[0])
 rough = next((i for i in bsdf.inputs if i.identifier == "Roughness"), None)
 if rough is not None:
@@ -126,6 +135,8 @@ def bake_normal_map(detail_path, out_png):
     img.filepath_raw = str(out_png)
     img.file_format = "PNG"
     img.save()
+    bpy.data.images.remove(img)  # a generated image would not point to the file in the .blend
+    img = bpy.data.images.load(str(Path(out_png).resolve()))
     print("normal map written", out_png)
     return img
 
@@ -214,6 +225,70 @@ if eyes_path.exists():
         ob.vertex_groups.new(name=f"{side}Eye").add(list(range(len(v))), 1.0, "REPLACE")
         print(f"{side} eye: {len(v)} verts")
 
+# ---------------------------------------------------------------- hair (hair.py), cards on spring-chain bones
+if "--hair" in argv:
+    hd = np.load(argv[argv.index("--hair") + 1])
+    head_name = names[int(hd["head_joint"])]
+    cj, cs = hd["chain_joints"].astype(np.float64) @ C.T, hd["chain_start"]
+    chain_bones = []  # per chain: bone name of each segment
+    bpy.context.view_layer.objects.active = arm_obj
+    bpy.ops.object.mode_set(mode="EDIT")
+    head_eb = arm_data.edit_bones[head_name]
+    for c in range(len(cs) - 1):
+        J = cj[cs[c]:cs[c + 1]]
+        parent, bones = head_eb, []
+        for s in range(len(J) - 1):
+            eb = arm_data.edit_bones.new(f"Hair{c:02d}_{s:02d}")
+            eb.head, eb.tail = Vector(J[s]), Vector(J[s + 1])
+            if eb.length < 1e-4:
+                eb.tail = eb.head + Vector((0, 0, -0.005))
+            eb.align_roll(Vector(J[s] - J[0]) if s else Vector((0, -1, 0)))
+            eb.parent, eb.use_connect = parent, s > 0
+            parent = eb
+            bones.append(eb.name)
+        chain_bones.append(bones)
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    hmat = bpy.data.materials.new(f"{name}_Hair")
+    hmat.use_nodes = True
+    hnt = hmat.node_tree
+    hbsdf = next(n for n in hnt.nodes if n.type == "BSDF_PRINCIPLED")
+    hcol = hnt.nodes.new("ShaderNodeVertexColor")
+    hcol.layer_name = "Col"
+    hnt.links.new(hcol.outputs[0], hbsdf.inputs[0])
+    hr = next((i for i in hbsdf.inputs if i.identifier == "Roughness"), None)
+    if hr is not None:
+        hr.default_value = 0.5
+    v = hd["pos"].astype(np.float64) @ C.T
+    me = bpy.data.meshes.new(f"{name}_Hair")
+    me.from_pydata(v.tolist(), [], hd["idx"].reshape(-1, 3).tolist())
+    me.update()
+    ca = me.color_attributes.new("Col", "FLOAT_COLOR", "POINT")
+    ca.data.foreach_set("color", np.concatenate([hd["color"], np.ones((len(v), 1), np.float32)], 1).ravel())
+    me.polygons.foreach_set("use_smooth", np.ones(len(me.polygons), bool))
+    me.materials.append(hmat)
+    ob = bpy.data.objects.new(f"{name}_Hair", me)
+    scene.collection.objects.link(ob)
+    ob.parent = arm_obj
+    ob.modifiers.new("Armature", "ARMATURE").object = arm_obj
+    # as hair.js: (1 - w) head + w (alpha segment + (1 - alpha) neighbour segment)
+    ch, seg, seg2, w, alpha = hd["chain"], hd["seg"], hd["seg2"], hd["w"].astype(np.float64), hd["alpha"]
+    on = (ch >= 0) & (w > 1e-4)
+    head_w = np.where(on, 1 - w, 1.0)
+    hg = ob.vertex_groups.new(name=head_name)
+    full = np.flatnonzero(head_w > 1 - 1e-4)
+    hg.add(full.tolist(), 1.0, "REPLACE")
+    for i in np.flatnonzero((head_w > 1e-4) & (head_w <= 1 - 1e-4)):
+        hg.add([int(i)], float(head_w[i]), "REPLACE")
+    groups = {}
+    for i in np.flatnonzero(on):
+        for sg, share in ((seg[i], alpha[i]), (seg2[i], 1 - alpha[i])):
+            if share * w[i] > 1e-4:
+                bn = chain_bones[ch[i]][sg]
+                g = groups.get(bn) or groups.setdefault(bn, ob.vertex_groups.new(name=bn))
+                g.add([int(i)], float(share * w[i]), "ADD")
+    print(f"hair: {len(v)} verts, {len(cs) - 1} chains, {sum(map(len, chain_bones))} bones, {int(on.sum())} verts on chains")
+
 # ---------------------------------------------------------------- demo animations (data/anims/*.bvh, BONES-SEED)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from anim_bvh import ANIM_DIR, CLIPS, clip_world  # noqa: E402
@@ -280,29 +355,58 @@ if anim_clips:
     scene.render.fps = fps
     scene.frame_start, scene.frame_end = 1, start - 11
 
-blend_path = out_dir / f"{name}.blend"
-bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
-bpy.ops.export_scene.fbx(
-    filepath=str(fbx_path), use_selection=False, object_types={"ARMATURE", "MESH"},
-    add_leaf_bones=False, bake_anim=bool(anim_clips), bake_anim_use_nla_strips=True,
-    bake_anim_use_all_actions=False, bake_anim_force_startend_keying=True, bake_anim_simplify_factor=0.0,
-    path_mode="COPY", embed_textures=True,
-    mesh_smooth_type="FACE", use_armature_deform_only=False, primary_bone_axis="Y",
-    secondary_bone_axis="X", axis_forward="-Z", axis_up="Y",
-)
-print("exported", fbx_path)
+if "fbx" in formats:
+    bpy.ops.export_scene.fbx(
+        filepath=str(fbx_path), use_selection=False, object_types={"ARMATURE", "MESH"},
+        add_leaf_bones=False, bake_anim=bool(anim_clips), bake_anim_use_nla_strips=True,
+        bake_anim_use_all_actions=False, bake_anim_force_startend_keying=True, bake_anim_simplify_factor=0.0,
+        path_mode="COPY", embed_textures=True,
+        mesh_smooth_type="FACE", use_armature_deform_only=False, primary_bone_axis="Y",
+        secondary_bone_axis="X", axis_forward="-Z", axis_up="Y",
+    )
+    print("exported", fbx_path)
 glb_path = str(Path(fbx_path).with_suffix(".glb"))
-try:
-    try:  # each NLA track (idle / walk / dance) -> one named glTF animation
-        bpy.ops.export_scene.gltf(filepath=glb_path, export_format="GLB", export_animations=True,
-                                  export_animation_mode="NLA_TRACKS", export_force_sampling=True,
-                                  export_anim_slide_to_zero=True)
-    except TypeError as e:  # option names differ between exporter versions
-        print("glTF animation options:", e)
-        bpy.ops.export_scene.gltf(filepath=glb_path, export_format="GLB")
-    print("exported", glb_path)
-except Exception as e:  # keep FBX even if glTF export options differ between versions
-    print("glTF export failed:", e)
+if "glb" in formats:
+    try:
+        try:  # each NLA track (walk / dance / ...) -> one named glTF animation
+            bpy.ops.export_scene.gltf(filepath=glb_path, export_format="GLB", export_animations=True,
+                                      export_animation_mode="NLA_TRACKS", export_force_sampling=True,
+                                      export_anim_slide_to_zero=True)
+        except TypeError as e:  # option names differ between exporter versions
+            print("glTF animation options:", e)
+            bpy.ops.export_scene.gltf(filepath=glb_path, export_format="GLB")
+        print("exported", glb_path)
+    except Exception as e:  # keep FBX even if glTF export options differ between versions
+        print("glTF export failed:", e)
+
+
+# ---------------------------------------------------------------- .blend: opens in the A-pose, textures beside it
+# Only in the .blend (added after the FBX / GLB): a one-key rest-pose action, active on top of the NLA tracks, so the
+# file opens in the A-pose; pick a clip in the Action editor, or clear the action to play the NLA tracks.
+if "blend" in formats:
+    for pbone in arm_obj.pose.bones:
+        pbone.rotation_mode = "QUATERNION"
+    apose = bpy.data.actions.new(f"{name}_APose")
+    apose.use_fake_user = True
+    fcs, aslot = _fcurves_for(apose, arm_obj)
+    for pbone in arm_obj.pose.bones:
+        pb = f'pose.bones["{pbone.name}"]'
+        for path, vals in (("location", (0, 0, 0)), ("rotation_quaternion", (1, 0, 0, 0)), ("scale", (1, 1, 1))):
+            for k, val in enumerate(vals):
+                fc = fcs.new(f"{pb}.{path}", index=k, action_group=pbone.name) if aslot is None else fcs.new(f"{pb}.{path}", index=k)
+                fc.keyframe_points.insert(1, val).interpolation = "CONSTANT"
+    ad = arm_obj.animation_data_create()
+    ad.action = apose
+    if aslot is not None and hasattr(ad, "action_slot"):
+        ad.action_slot = aslot
+    scene.frame_set(1)
+
+    bpy.context.preferences.filepaths.save_version = 0  # no .blend1 next to the export
+    blend_path = out_dir / f"{name}.blend"
+    bpy.ops.wm.save_as_mainfile(filepath=str(blend_path))
+    bpy.ops.file.make_paths_relative()
+    bpy.ops.wm.save_mainfile()
+    print("saved", blend_path, "images:", [im.filepath for im in bpy.data.images if im.filepath])
 
 if verify:
     # Re-import the FBX into a clean scene, pose it, render LOD0/1/2 side by side.

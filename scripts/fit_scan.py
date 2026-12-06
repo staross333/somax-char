@@ -280,6 +280,12 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=1.0, symmetry=0
     trimesh.Trimesh(rest, faces, process=False).export(out / "fit_rest.obj")
     cp, _, _, _ = scan_q.closest(posed[fit.data_mask])
     d = (posed[fit.data_mask] - cp).norm(dim=1).cpu().numpy()
+    # signed distance of every vertex to the scan (+: fit outside the scan), NaN where it isn't fitted to it
+    # (hands / inner geometry) or nothing was found: the viewer's distance colours
+    cpa, cna, fa, _ = scan_q.closest(posed)
+    sd = ((posed - cpa) * cna).sum(1).sign() * (posed - cpa).norm(dim=1)
+    sd[~fit.data_mask | (fa < 0) | (fit.free < 0.5)] = float("nan")
+    np.save(out / "dist.npy", sd.detach().cpu().numpy().astype(np.float32))
     stats = {"mean_mm": float(d.mean() * 1000), "p95_mm": float(np.percentile(d, 95) * 1000),
              "max_mm": float(d.max() * 1000)}
     if save_previews:
