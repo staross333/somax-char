@@ -3,8 +3,19 @@ __pycache__/
 *.pyc
 .venv/
 
-# External dependencies and models (SOMA-X, frommhr, HairDeck): installed separately, see NOTICE
-ext/
+# External dependencies (install.bat): SOMA-X is cloned, frommhr's weights are downloaded.
+# frommhr's code ships in the repository (Apache-2.0).
+ext/*
+!ext/frommhr/
+ext/frommhr/*.safetensors
+ext/frommhr/__pycache__/
+ext/frommhr/gitattributes
+
+# Browser profile of the screenshot tool
+.edge-shot/
+
+# Settings set from the UI
+data/blender.json
 
 # Generated: projects, renders and diagnostics
 jobs/

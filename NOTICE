@@ -3,13 +3,16 @@ Copyright 2026 staross333
 
 This project is licensed under the Apache License, Version 2.0 (see LICENSE).
 
+It includes the code of frommhr (https://huggingface.co/zjgkkn/frommhr, Apache-2.0) unchanged in
+ext/frommhr. frommhr's weights (frommhr.safetensors) are downloaded by install.bat and not included.
+
 It uses, but does not include, the following third-party work, each under its own licence:
 
 - SOMA-X (NVIDIA), Apache-2.0: body model, mesh, rig and eye meshes.
   https://huggingface.co/nvidia/soma-x
   SOMA-X's optional SMPL / SMPL-X / MANO correspondences relate to separately licensed models; this
   project does not use them.
-- frommhr, Apache-2.0: head shape from front + profile pictures. Built on MHR (Meta), DINOv2 (Meta),
+- frommhr (weights), Apache-2.0: head shape from front + profile pictures. Built on MHR (Meta), DINOv2 (Meta),
   Anny (NAVER LABS Europe), all Apache-2.0, and MPFB2 masks (CC0).
 - MediaPipe Face Landmarker (Google), Apache-2.0.
 - HairDeck, Apache-2.0: hair assets.

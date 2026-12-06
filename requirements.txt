@@ -1,0 +1,15 @@
+# Python 3.11. torch is installed first by install.bat (CUDA 12.6 build, or CPU with "install.bat cpu").
+# SOMA-X is installed from ext/SOMA-X (cloned by install.bat).
+numpy>=2.0
+scipy>=1.15
+trimesh>=4.11
+rtree>=1.4
+opencv-python-headless>=4.10
+pillow>=11.0
+pygltflib>=1.16
+mediapipe>=0.10.20
+usd-core>=26.3
+safetensors>=0.5
+warp-lang>=1.11
+cholespy>=2.2
+huggingface_hub>=0.30

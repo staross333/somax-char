@@ -1,0 +1,30 @@
+# Runs install.bat on a clean Windows machine (CPU torch: the runners have no GPU), then
+# scripts/check_install.py, which imports everything and builds the SOMA layers.
+name: install
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  install-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: install.bat cpu
+        shell: cmd
+        run: call install.bat cpu
+
+      - name: Check the install
+        shell: cmd
+        run: .venv\Scripts\python.exe -W ignore scripts\check_install.py
+
+      - name: install.bat again (already installed: should skip and succeed)
+        shell: cmd
+        run: call install.bat cpu
