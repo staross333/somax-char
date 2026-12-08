@@ -371,17 +371,24 @@ def project_face(col, face_json):
     a = np.clip((hw - 0.2) / 0.6, 0, 1) * cover * (wsum > 0)
     a = a * a * (3 - 2 * a)  # smoothstep: soft seams at the neck and where the views fade out
     out = (col * (1 - a[:, None]) + proj * a[:, None]).round().clip(0, 255).astype(np.uint8)
-    # Fill inner eye/mouth bags (and the lid margins seen as eye in the photo) cleanly from the nearest
-    # projected outer-rim texels (soft AO inside).
+    # Fill inner eye/mouth bags (and the lid margins seen as eye in the photo) from the projected rim
     fill = in_bag | in_eye
-    rim_mask = (~fill) & (hw > 0.5) & (a > 0.5)
-    if fill.any() and rim_mask.any():
-        dist, nn = cKDTree(rp[rim_mask]).query(rp[fill], k=8, workers=-1)
-        rim_col = np.median(out[rim_mask][nn].astype(np.float64), axis=1)  # median: one stray texel can't spread
-        ao = 1.0 - 0.35 * np.clip(dist[:, 0] / 0.008, 0, 1)[:, None]
-        out[fill] = (rim_col * ao).round().clip(0, 255).astype(np.uint8)
+    fill_from_rim(out, fill, (~fill) & (hw > 0.5) & (a > 0.5), rp)
     print(f"face projection: {float((a > 0.5).mean()) * 100:.1f}% of texels from the pictures")
     return out, a
+
+
+def fill_from_rim(out, fill, rim_mask, pts):
+    """Colour `fill` texels (in place) from the nearest `rim_mask` texels in 3D, darker deeper in (soft AO).
+
+    The inner eye/mouth bags must not keep what lies in front of them on the source: the eyeball (iris,
+    sclera) or teeth. The bag below the eyeball shows in the opening, so it would read as a second iris."""
+    if not fill.any() or not rim_mask.any():
+        return
+    dist, nn = cKDTree(pts[rim_mask]).query(pts[fill], k=8, workers=-1)
+    rim_col = np.median(out[rim_mask][nn].astype(np.float64), axis=1)  # median: one stray texel can't spread
+    ao = 1.0 - 0.35 * np.clip(dist[:, 0] / 0.008, 0, 1)[:, None]
+    out[fill] = (rim_col * ao).round().clip(0, 255).astype(np.uint8)
 
 
 if args.mode == "scan":
@@ -467,6 +474,31 @@ if args.mode == "scan":
     grid = torch.stack([(tuv[:, 0] % 1) * 2 - 1, (1 - tuv[:, 1] % 1) * 2 - 1], 1)[None, None]
     col = torch.nn.functional.grid_sample(img_t, grid, mode="bilinear", padding_mode="border", align_corners=False)
     col = col[0, :, 0].T.clamp(0, 255).round().byte().cpu().numpy()
+    # No skin colour from the scan's painted eyeballs: the inner eye/mouth bags (rays hit the eyeball /
+    # teeth in front of them), and lid texels whose ray lands on the eyeball (the fit's lid margin
+    # rolls into the opening, a lower lid there showed a second iris under the real one)
+    from eye_regions import eye_frames, scan_eyeball_faces
+    _, bag_verts = _load_neutral_meta()
+    in_bag = np.isin(tv, bag_verts).any(1)
+    eye_bags = np.load(NEUTRAL)["segment_eye_bags"]
+    _, wv_idx = np.unique(weld, return_index=True)
+    eyeball_f = scan_eyeball_faces(sv[wv_idx], weld[sf], frames := eye_frames(verts, tri_v, eye_bags))
+    on_eyeball = eyeball_f[best_f.cpu().numpy()] & ~miss.cpu().numpy()
+    # The geometric patch is the iris/cornea; the painted sclera reaches further. Close to the sockets,
+    # texels much less saturated than the skin around are eye too: sclera, iris. Above the eye centre dark
+    # ones are kept (the upper lash line); below it the lashes are skin-coloured and dark grey is iris.
+    near_d, _ = cKDTree(verts[eye_bags]).query(pos, k=1, distance_upper_bound=0.012, workers=-1)
+    hsv = cv2.cvtColor(col[None], cv2.COLOR_RGB2HSV)[0].astype(np.float64)
+    ring = (near_d > 0.006) & (near_d < 0.012) & ~in_bag
+    skin_s, skin_v = np.median(hsv[ring, 1]), np.median(hsv[ring, 2])
+    eye_cy = np.where(pos[:, 0] > (frames[0][0][0] + frames[1][0][0]) / 2, frames[0][0][1], frames[1][0][1])
+    below = pos[:, 1] < eye_cy
+    eye_col = (near_d < 0.006) & ~in_bag & (hsv[:, 1] < 0.5 * skin_s) & ((hsv[:, 2] > 0.6 * skin_v) | below)
+    eye_col |= (near_d < 0.006) & ~in_bag & below & (hsv[:, 2] < 0.35 * skin_v)  # pupil (hue/sat meaningless)
+    print(f"scan eyeballs: {int(eyeball_f.sum())} faces; lid texels refilled: {int((on_eyeball & ~in_bag).sum())} "
+          f"on them, {int((eye_col & ~on_eyeball).sum())} more by colour (skin S {skin_s:.0f} V {skin_v:.0f})")
+    no_scan_col = in_bag | on_eyeball | eye_col
+    fill_from_rim(col, no_scan_col, ~no_scan_col & (hsv[:, 1] >= 0.5 * skin_s), pos)
     if args.face:
         col, face_a = project_face(col, args.face)
         # for skin_match.py: the unmatched albedo, and per texel how much of it came from the pictures
