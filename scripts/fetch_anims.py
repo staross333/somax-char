@@ -8,16 +8,16 @@ import urllib.request
 
 from anim_bvh import ANIM_DIR
 
-CLIPS = {  # name in the export -> BONES-SEED move filename
-    "walk": "walk_forward_loop_002__A041",
-    "dance": "dance_breezy_001__A464",
-    "dance_jazz": "dance_jazz_hands_002__A464_M",
-    "dance_party": "dance_party_hips_004__A465_M",
-    "sweep": "sweep_floor_front_walk_R_003__A326_M",
-    "walk_stop_turn": "walk_ff_stop_180_R_003__A062",
-    "legs_shake": "legs_relax_002__A405",
-    "squat": "squat_003__A362_M",
-    "box_jump": "box_jump_on_180_001__A359_M",
+CLIPS = {  # name in the export -> BONES-SEED move filename (search: seed-viewer.bones.studio/api/storage_local/metadata/?query=<regex>)
+    "idle": "neutral_idle_loop_002__A120",
+    "walk": "walk_ff_loop_180_R_normal_pace_001__A443",
+    "jog": "jog_ff_loop_180_R_slow_002__A447",
+    "turn": "neutral_idle_turn_360_002__A120",
+    "wave": "wave_two_hands_R_001__A533",
+    "bow": "bow_R_001__A428",
+    "thinking": "thinking_R_001__A405",
+    "dance_disco": "dance_disco_fever_001__A464",
+    "dance_floss": "dance_floss_002__A464",
 }
 URL = "https://seed-viewer.bones.studio/api/storage_local/somabvh/?bvhpath={}"
 

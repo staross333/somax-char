@@ -18,6 +18,7 @@ import torch
 import trimesh
 
 from detail_solve import solve_detail
+from display_pose import SCAN_WORLD_FILE
 from fit_common import DEV, SomaFit, batched_chamfer, build_package, robust
 from gpu_query import SurfaceQuery, outer_faces_mask
 
@@ -53,9 +54,9 @@ def prepare_scan(scan_path, cache_dir, height, remove_internal, n_samples=60000,
     return out
 
 
-def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=1.0, symmetry=0.5, face_detail=0.3,
+def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=0.3, symmetry=0.5, face_detail=0.95,
             remove_internal=True, detail_only=False, on_progress=None, should_stop=None,
-            save_previews=False, n_pts=None, face_coeffs=None):
+            save_previews=False, n_pts=None, face_coeffs=None, foot_match=True, detail_kw=None):
     """Fit SOMA to `scan_path`; write params/package into `out`.
 
     on_progress(dict): stage, step, total, message, metrics, verts (np.float32 or None), lod ('low'|'mid')
@@ -71,8 +72,9 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=1.0, symmetry=0
     T0 = time.time()
     cap = lambda n: max(20, int(n * quality))
     plan = {} if detail_only else {"A0-root": cap(60), "A-pose": cap(150), "A2-pose": cap(100),
-                                   "B-shape": cap(300), "B2-mid": cap(80)}
-    detail_rounds = 10
+                                   "A3-legs": cap(100) if foot_match else 0, "B-shape": cap(300), "B2-mid": cap(80)}
+    detail_kw = dict(detail_kw or {})  # dev: solve_detail overrides (rounds, match_near, ...)
+    detail_rounds = detail_kw.pop("rounds", 10)
     total = sum(plan.values()) + detail_rounds
     state = {"step": 0}
     timings = {}
@@ -117,8 +119,20 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=1.0, symmetry=0
             tot = tot + d.min(1).values.mean() + d.min(0).values.mean()
         return tot
 
+    foot_targets = {}  # side -> scan points near the floor on that side (soles / feet)
+
+    def foot_term(v, lod):
+        """Foot verts <-> that side's lowest scan points. Without it, long (stylised) legs fit with the
+        model's feet at the scan's ankles: sliding along a limb barely changes closest-point distances."""
+        tot = 0.0
+        for side, sp_ in foot_targets.items():
+            fv = v[fit.foot_vertex_ids(side, lod)]
+            d = torch.cdist(fv, sp_)
+            tot = tot + d.min(1).values.mean() + d.min(0).values.mean()
+        return tot
+
     def run(stage, params, max_iters, lod="low", identity="cached", regs=None, delta=0.02, n_cov=20000,
-            w_arm=0.0):
+            w_arm=0.0, w_foot=0.0):
         """Adam on GPU point-to-surface distances; stops early when the loss plateaus."""
         t1 = time.time()
         opt = torch.optim.Adam(params)
@@ -143,6 +157,8 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=1.0, symmetry=0
             loss = robust(d_fwd, delta) + robust(d_bwd, delta) + fit.reg_terms(**(regs or {}))
             if w_arm and arm_targets:
                 loss = loss + w_arm * arm_term(v, lod)
+            if w_foot and foot_targets:
+                loss = loss + w_foot * foot_term(v, lod)
             loss.backward()
             opt.step()
             state["step"] += 1
@@ -176,6 +192,17 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=1.0, symmetry=0
             v0, _ = fit.posed(lod="low", identity="cached")
         emit("init", "initial placement", verts=v0.cpu().numpy().astype(np.float32), lod="low")
         run("A0-root", [{"params": [fit.transl], "lr": 5e-3}], plan["A0-root"], delta=1.0)
+
+        if foot_match:
+            # feet = scan points in the bottom 5% of the height, split left/right of the root
+            cx = fit.transl[0, 0].item()
+            low = pts[:, 1] < pts[:, 1].min() + 0.05 * height
+            for side, sgn in (("Left", 1), ("Right", -1)):
+                sel = low & ((pts[:, 0] - cx) * sgn > 0)
+                if sel.sum() >= 50:
+                    fp = samples[torch.from_numpy(sel).to(DEV)]
+                    foot_targets[side] = fp[torch.randperm(len(fp), device=DEV)[:2000]]
+            emit("init", f"feet: {', '.join(f'{k} {len(v_)} pts' for k, v_ in foot_targets.items()) or 'not found'}")
 
         # ------------------------------------------------------------ batched arm / hand searches
         t = time.time()
@@ -216,7 +243,7 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=1.0, symmetry=0
             save_views(out / "01_armsearch.png", lay)
 
         run("A-pose", [{"params": [fit.transl], "lr": 5e-3}, {"params": [fit.pose], "lr": 1e-2}],
-            plan["A-pose"], delta=1.0, w_arm=0.5)
+            plan["A-pose"], delta=1.0, w_arm=0.5, w_foot=0.5)
 
         t = time.time()
         for side in ("Left", "Right"):
@@ -233,14 +260,20 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=1.0, symmetry=0
         emit("hand-search", f"hands oriented in {timings['hand-search']:.1f}s")
 
         run("A2-pose", [{"params": [fit.transl], "lr": 2e-3}, {"params": [fit.pose], "lr": 1e-2}],
-            plan["A2-pose"], delta=1.0, w_arm=0.5)
+            plan["A2-pose"], delta=1.0, w_arm=0.5, w_foot=0.5)
+        if foot_targets:
+            # bone lengths (not body shape) reach for the feet first: betas would make long legs fat too
+            run("A3-legs", [{"params": [fit.transl], "lr": 2e-3}, {"params": [fit.pose], "lr": 1e-2},
+                            {"params": [fit.scales], "lr": 5e-3}, {"params": [fit.log_gs], "lr": 5e-3}],
+                plan["A3-legs"], identity="update", w_arm=0.2, w_foot=0.5)
         run("B-shape", [{"params": [fit.transl], "lr": 2e-3}, {"params": [fit.pose], "lr": 1e-2},
                         {"params": [fit.betas], "lr": 5e-2}, {"params": [fit.scales], "lr": 5e-3},
-                        {"params": [fit.log_gs], "lr": 5e-3}], plan["B-shape"], identity="update", w_arm=0.2)
+                        {"params": [fit.log_gs], "lr": 5e-3}], plan["B-shape"], identity="update", w_arm=0.2,
+            w_foot=0.1)
         # ------------------------------------------------------------ mid-LOD pose refinement
         fit.cache_identity("mid")
         run("B2-mid", [{"params": [fit.transl], "lr": 1e-3}, {"params": [fit.pose], "lr": 3e-3}],
-            plan["B2-mid"], lod="mid", w_arm=0.2)
+            plan["B2-mid"], lod="mid", w_arm=0.2, w_foot=0.2)
         np.savez(out / "coarse.npz", **{k: getattr(fit, k).detach().cpu().numpy()
                                          for k in ("betas", "scales", "log_gs", "pose", "transl")})
 
@@ -263,7 +296,7 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=1.0, symmetry=0
                          f"matched {m['matched']*100:.0f}%", metrics=m, verts=verts)
 
     D, posed, dstats = solve_detail(fit, scan_q, samples, sample_n, smoothness=smoothness, symmetry=symmetry,
-                                    face_detail=face_detail, rounds=detail_rounds, on_round=on_round,
+                                    face_detail=face_detail, rounds=detail_rounds, on_round=on_round, **detail_kw,
                                     should_stop=should_stop)
     timings["C-detail"] = dstats["total_s"]
     emit("C-detail", f"done in {dstats['total_s']:.1f}s (factorisation {dstats['factor_s']:.1f}s)")
@@ -296,6 +329,7 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=1.0, symmetry=0
     np.savez(out / "params.npz", betas=fit.betas.detach().cpu().numpy(), scales=fit.scales.detach().cpu().numpy(),
              log_gs=fit.log_gs.detach().cpu().numpy(), pose=(fit.pose * fit.pose_mask).detach().cpu().numpy(),
              transl=fit.transl.detach().cpu().numpy(), offsets=D.cpu().numpy(), scan_scale=s)
+    np.save(out / SCAN_WORLD_FILE, fit.joint_world("mid"))  # the scan's posture, for the display A-pose
     build_package(fit, out / "package.npz", rest=rest, extra=dict(posed_mid=vC.astype(np.float32)))
     timings["save"] = time.time() - t
     timings["total"] = time.time() - T0
@@ -313,14 +347,17 @@ if __name__ == "__main__":
     ap.add_argument("--out", default="out/scan")
     ap.add_argument("--height", type=float, default=1.70)
     ap.add_argument("--quality", type=float, default=1.0)
-    ap.add_argument("--smoothness", type=float, default=1.0)
+    ap.add_argument("--smoothness", type=float, default=0.3)
     ap.add_argument("--symmetry", type=float, default=0.5)
-    ap.add_argument("--face_detail", type=float, default=0.3)
+    ap.add_argument("--face_detail", type=float, default=0.95)
     ap.add_argument("--keep_internal", action="store_true")
     ap.add_argument("--detail_only", action="store_true")
     ap.add_argument("--previews", action="store_true")
     ap.add_argument("--face_json", help="face_reader.py output: graft its head")
+    ap.add_argument("--detail_kw", help="dev: JSON of solve_detail overrides, e.g. {\"rounds\": 20}")
+    ap.add_argument("--no_foot", action="store_true", help="disable foot matching")
     a = ap.parse_args()
     fc = json.loads(Path(a.face_json).read_text())["mhr_head"] if a.face_json else None
     run_fit(a.scan, a.out, a.height, a.quality, a.smoothness, a.symmetry, a.face_detail,
-            not a.keep_internal, a.detail_only, save_previews=a.previews, face_coeffs=fc)
+            not a.keep_internal, a.detail_only, save_previews=a.previews, face_coeffs=fc,
+            foot_match=not a.no_foot, detail_kw=json.loads(a.detail_kw) if a.detail_kw else None)

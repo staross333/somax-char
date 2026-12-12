@@ -149,6 +149,13 @@ class SomaFit:
         out = self.layers[lod].pose(p, transl=self.transl, apply_correctives=False)
         return out.vertices[0], out.joints[0]
 
+    def joint_world(self, lod="mid"):
+        """(78,4,4) world transforms of the public joints in the current pose, for the prepared identity."""
+        with torch.no_grad():
+            out = self.layers[lod].pose(self.pose * self.pose_mask, transl=self.transl, apply_correctives=False,
+                                        fk_only=True)
+        return out.transforms[0].cpu().numpy().astype(np.float64)
+
     def pose_batch(self, poses, lod="low"):
         """Evaluate a batch of poses (B,77,3) for the cached identity of `lod` -> (B,V,3)."""
         L = self.layers[lod]
@@ -204,6 +211,9 @@ class SomaFit:
     def arm_vertex_ids(self, side, lod="mid"):
         return self.lod[lod].ids_for(lambda n: n.startswith(f"{side}Arm") or n.startswith(f"{side}ForeArm")
                                      or n.startswith(f"{side}Hand"))
+
+    def foot_vertex_ids(self, side, lod="mid"):
+        return self.lod[lod].ids_for(lambda n: n.startswith(f"{side}Foot") or n.startswith(f"{side}Toe"))
 
     def grid_arm(self, side, score_batch, down_aa, lod="low", angles=np.arange(0.7, 1.55, 0.1),
                  swings=np.arange(-0.4, 0.41, 0.2)):
@@ -284,6 +294,24 @@ def nn_dist_rev(tgt_pts_t, src):
 
 def robust(d, delta=0.02):
     return torch.where(d < delta, d, delta + 0.1 * (d - delta)).mean()
+
+
+def ensure_scan_world(fit_dir: Path):
+    """fit_dir/scan_world.npy (the scan pose's joints, for display_pose.py); computed from params.npz for fits made
+    before it was saved. Returns its path, or None without a fit."""
+    from display_pose import SCAN_WORLD_FILE
+    fit_dir = Path(fit_dir)
+    f = fit_dir / SCAN_WORLD_FILE
+    if f.exists() or not (fit_dir / "params.npz").exists():
+        return f if f.exists() else None
+    p = np.load(fit_dir / "params.npz")
+    fit = SomaFit(lods=("mid",))
+    with torch.no_grad():
+        for k in ("betas", "scales", "log_gs", "pose", "transl"):
+            getattr(fit, k).copy_(torch.from_numpy(p[k]).to(DEV))
+        fit._prepare("mid")
+    np.save(f, fit.joint_world("mid"))
+    return f
 
 
 # ---------------------------------------------------------------- export package
@@ -378,5 +406,11 @@ def build_package(fit: SomaFit, out_path: Path, symmetric=False, extra=None, res
         pkg[f"{lod}_weights"] = w_pub
     if extra:
         pkg.update(extra)
+    # the display A-pose as a rest pose (display_pose.rebind_arrays); the server refreshes it at the slider's amount
+    import display_pose as dp
+    sw = Path(out_path).parent / dp.SCAN_WORLD_FILE
+    scan_world = np.load(sw) if sw.exists() else None
+    corr = dp.correction(bind_world.astype(np.float64), parents.astype(int), names, scan_world)
+    pkg.update(dp.rebind_arrays(pkg, corr), apose_from_scan=np.bool_(scan_world is not None))
     np.savez(out_path, **pkg)
     return pkg

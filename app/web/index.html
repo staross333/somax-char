@@ -39,9 +39,9 @@
   <div class="row" title="Real height of the person. The scan is scaled so that its total height (top to bottom, hair and shoes included) matches this. After changing it, use Run fit."><label>Height (m)</label><input id="height" type="number" step="0.01" value="1.70"></div>
   <div class="row" title="How many optimisation steps the body fit (pose and shape) may take. Each stage still stops early once it stops improving. Only affects Run fit, not Refine detail or Fit face."><label>Quality</label>
     <select id="quality"><option value="0.4">Fast</option><option value="1" selected>Normal</option><option value="1.6">High</option></select></div>
-  <div class="row" title="How freely each point of the fitted mesh may move on its own to reach the scan (the scan itself never changes). Lower: the fit hugs the scan closely, scan noise and bumps included. Higher: neighbouring points move together, so the surface is cleaner but small features (nose edges, lips, folds) get softer. After a fit, releasing the slider re-runs the detail stage (a few seconds); turn on Show distance to see the effect."><label>Detail smoothness <b id="smv">1.00</b></label><input id="smooth" type="range" min="-2" max="2" step="0.1" value="0"></div>
+  <div class="row" title="How freely each point of the fitted mesh may move on its own to reach the scan (the scan itself never changes). Lower: the fit hugs the scan closely, scan noise and bumps included. Higher: neighbouring points move together, so the surface is cleaner but small features (nose edges, lips, folds) get softer. After a fit, releasing the slider re-runs the detail stage (a few seconds); turn on Show distance to see the effect."><label>Detail smoothness <b id="smv">0.30</b></label><input id="smooth" type="range" min="-2" max="2" step="0.01" value="-1.74"></div>
   <div class="row" title="How strongly the fine detail is made the same on the left and right. 0: each side follows the scan on its own. Higher: more mirrored. It doesn't change the pose. After a fit, releasing the slider re-runs the detail stage."><label>Symmetry <b id="syv">0.50</b></label><input id="sym" type="range" min="0" max="1" step="0.05" value="0.5"></div>
-  <div class="row" title="How much the head may take its shape from the scan. 0: stay close to the body model's head, or to the head read from the face pictures. 1: follow the scan as freely as the rest of the body. Keep it at 0 to preserve a face from pictures. After a fit, releasing the slider re-runs the detail stage."><label>Face detail <b id="fdv">0.30</b></label><input id="facedet" type="range" min="0" max="1" step="0.05" value="0.3"></div>
+  <div class="row" title="How much the head may take its shape from the scan. 0: stay close to the body model's head, or to the head read from the face pictures. 1: follow the scan as freely as the rest of the body. Keep it at 0 to preserve a face from pictures. After a fit, releasing the slider re-runs the detail stage."><label>Face detail <b id="fdv">0.95</b></label><input id="facedet" type="range" min="0" max="1" step="0.05" value="0.95"></div>
   <div class="row" title="Skip scan surfaces that can't be seen from outside, such as a body modelled under clothes or inner shells, so the fit follows the outer surface. After changing it, use Run fit."><label>Ignore internal geometry</label><input id="noint" type="checkbox" checked></div>
   <div class="row" title="Front + left profile pictures of the person (head or full body, plain backdrop, ideally bald). The head shape is read from them (frommhr) and put on the fitted body before the detail stage."><label>Face from images</label><input id="useface" type="checkbox" disabled><button id="facebtn" class="ghost facebtn" disabled>Choose face…</button></div>
   <div id="faceinfo" style="color:var(--mut)"></div>
@@ -59,6 +59,7 @@
   <div class="row" title="Level of detail shown in the Exported view, by approximate vertex count. LOD0 is the most detailed; LOD1 and LOD2 are lighter versions for viewing at a distance."><label>LOD (exported)</label><select id="lod"><option value="0">LOD0 · 18k</option><option value="1">LOD1 · 4.5k</option><option value="2">LOD2 · 612</option></select></div>
   <div class="row" title="Bend the exported character's arms, legs, spine and head, to check how the mesh deforms. Only in the Exported view, with no animation selected."><label>Test pose (exported)</label><input id="posetest" type="range" min="0" max="1" step="0.01" value="0"></div>
   <div class="row" title="Demo mocap clips (BONES-SEED, data/anims). Plays on the fitted mesh (Rest view) as soon as a fit is done, and on the exported GLB in the Exported view."><label>Animation</label><select id="anim"><option value="">— none —</option></select></div>
+  <div class="row" title="How much of the posture correction the Rest view and the export show when no animation plays: 0 = SOMA's raw A-pose (bent elbows, hands forward, head forward), 1 = back, neck, head and shoulders as the scan stands, with the arms hanging straight. Animations are not affected. Saved with the project and used by the next export (GLB default pose, an APose clip, the .blend's opening pose)."><label>A-pose correction <b id="aposev">1.00</b></label><input id="apose" type="range" min="0" max="1" step="0.05" value="1"></div>
   <div class="row" title="Hair generated with HairDeck: put the downloaded .glb files in data/hair (one sub-folder per hair if the names collide). The _nohead file gives the cards, the _chains file the spring bones."><label>Hair</label><select id="hair" style="width:180px"><option value="">— none —</option></select></div>
   <div id="hairopts" hidden>
     <div class="row" title="Scale the hair, on top of the automatic fit to the head (1.00 = automatic)"><label>Size <b id="hsv">1.00</b></label><input id="hairsize" type="range" min="0.85" max="1.15" step="0.01" value="1"></div>
@@ -478,9 +479,12 @@ drop.ondragleave = () => drop.classList.remove("hover");
 drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("hover"); if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]); };
 $("file").onchange = (e) => e.target.files[0] && handleFile(e.target.files[0]);
 
+const baseName = (fn) => fn.replace(/\.[^.]*$/, "") || "Character";
+
 async function handleFile(file) {
   resetResults();
   $("scaninfo").textContent = `${file.name} · ${(file.size / 1e6).toFixed(1)} MB`;
+  $("name").value = baseName(file.name);
   setStatus("Loading preview…");
   loadScanLocal(file).catch((e) => log("preview failed: " + e));
   await new Promise((res, rej) => {
@@ -541,9 +545,10 @@ async function openProject(id) {
   if (meta.export) {
     $("name").value = meta.export.name; $("texres").value = String(meta.export.tex_res);
     if (meta.export.formats) for (const f of FORMATS) $("fmt-" + f).checked = meta.export.formats.includes(f);
-  }
+  } else if (meta.scan_name) $("name").value = baseName(meta.scan_name);
   skinInfo(meta.skin_match);
   applyHairSettings(meta.hair);
+  setAposeSlider(meta.display_pose ?? 1);
   // face pictures already in the folder
   for (const b of document.querySelectorAll(".facebtn")) b.disabled = false;
   for (const v of j.face_views) faceNames[v] = `face_${v}`;
@@ -567,7 +572,7 @@ function resetResults() {
   fitGroup.clear(); restGroup.clear(); finalGroup.clear();
   fitMesh = restMesh = finalObj = null; faces = null; lastFrame = -1; job = null; loadedFinal = null;
   for (const k in facesByLod) delete facesByLod[k];
-  mixer = null; clips = []; restAnim = null; fitDist = fitDistKey = null;
+  mixer = null; clips = []; restAnim = null; fitDist = fitDistKey = null; setAposeSlider(1);
   clearHair(); bonesInfo = new Map();
   clearTextured(); showRestWhenReady = false; camFramed = false;
   $("files").innerHTML = ""; $("metrics").textContent = ""; $("fitbar").style.width = "0";
@@ -1145,7 +1150,7 @@ function buildRest(pos, id) {
   restMesh.userData.restPos = pos.slice();
   restMesh.frustumCulled = false;
   restGroup.add(restMesh);
-  if ($("anim").value) startRestAnim($("anim").value);  // a refit keeps the selected clip playing
+  startRestAnim($("anim").value);  // a refit keeps the selected clip playing, or shows the display A-pose
   loadHair();
 }
 
@@ -1225,7 +1230,7 @@ function stepTextured() {
 }
 
 // ---------------------------------------------------------------- exported GLB
-let bonesToPose = [], finalHasHair = false;
+let bonesToPose = [], finalHasHair = false, finalDefaultPose = [];
 let bonesInfo = new Map();  // exported GLB joint name -> {bone, bindInv}, for the hair
 async function loadFinal(rel) {
   const gltf = await new GLTFLoader().loadAsync(`/api/jobs/${jobId}/file/${rel}?v=${Date.now()}`);
@@ -1234,8 +1239,15 @@ async function loadFinal(rel) {
   finalGroup.add(finalObj);
   bonesToPose = [];
   bonesInfo = new Map();
-  finalObj.updateMatrixWorld(true);  // still in the bind pose here
-  finalObj.traverse((o) => { if (o.isBone && !bonesInfo.has(o.name)) bonesInfo.set(o.name, { bone: o, bindInv: o.matrixWorld.clone().invert() }); });
+  finalDefaultPose = [];  // the GLB's default (display A-pose) bone transforms, restored when a clip stops
+  finalObj.traverse((o) => { if (o.isBone) finalDefaultPose.push({ b: o, p: o.position.clone(), q: o.quaternion.clone(), s: o.scale.clone() }); });
+  // bind pose from the skin's inverse bind matrices: the GLB's nodes load in the display A-pose, not the bind
+  finalObj.traverse((o) => {
+    if (!o.isSkinnedMesh) return;
+    o.skeleton.bones.forEach((b, i) => {
+      if (!bonesInfo.has(b.name)) bonesInfo.set(b.name, { bone: b, bindInv: o.skeleton.boneInverses[i].clone().multiply(o.bindMatrixInverse) });
+    });
+  });
   finalHasHair = false;
   finalObj.traverse((o) => { if (o.isMesh && /_Hair$/.test(o.name)) finalHasHair = true; });
   const spec = { LeftArm: [0, 0, 1.0], RightArm: [0, 0, -1.0], LeftForeArm: [0, 0, 1.2], RightForeArm: [0, 0, -1.2],
@@ -1281,7 +1293,7 @@ function playFinalClip() {
   if (!mixer) return;
   const name = $("anim").value;
   mixer.stopAllAction();
-  finalObj.traverse((o) => { if (o.isSkinnedMesh) o.skeleton.pose(); });  // mixer leaves the last frame's pose
+  for (const { b, p, q, s } of finalDefaultPose) { b.position.copy(p); b.quaternion.copy(q); b.scale.copy(s); }  // mixer leaves the last frame's pose
   const clip = clips.find((c) => c.name === name);
   if (clip) mixer.clipAction(clip).play();
   if (name) $("posetest").value = 0;
@@ -1297,9 +1309,15 @@ function stopRestAnim() {
   g.attributes.position.needsUpdate = true;
   g.computeVertexNormals(); g.computeBoundingSphere();
 }
+// No clip selected: the display A-pose (scripts/display_pose.py) at the slider's amount, as a one-frame clip.
+// The previous pose / clip stays on screen until the new one has loaded (no flash of the raw bind pose).
+function aposeAmount() { return Math.round(+$("apose").value * 100) / 100; }
 async function startRestAnim(name) {
-  stopRestAnim();
-  if (!name || !restMesh || !jobId) return;
+  if (!restMesh || !jobId) return stopRestAnim();
+  const amount = aposeAmount();
+  if (!name && amount === 0) return stopRestAnim();
+  const key = name || `pose:${amount}`;
+  const current = () => mesh === restMesh && $("anim").value === name && (name || aposeAmount() === amount);
   const mesh = restMesh, ud = mesh.userData;
   try {
     if (!ud.skin) {
@@ -1311,16 +1329,30 @@ async function startRestAnim(name) {
     }
     if (ud.skin.V !== mesh.geometry.attributes.position.count) throw new Error("skin / mesh vertex count mismatch");
     ud.clips ??= {};
-    if (!ud.clips[name]) {
-      const r = await fetch(`/api/jobs/${jobId}/anim/${encodeURIComponent(name)}`);
+    if (!ud.clips[key]) {
+      const url = name ? `/api/jobs/${jobId}/anim/${encodeURIComponent(name)}` : `/api/jobs/${jobId}/pose?amount=${amount}`;
+      const r = await fetch(url);
       if (r.status !== 200) throw new Error(await r.text() || "no fit package yet");
       const J = +r.headers.get("X-Joints"), fps = +r.headers.get("X-Fps"), S = new Float32Array(await r.arrayBuffer());
-      ud.clips[name] = { S, J, fps, F: S.length / (J * 12) };
+      ud.clips[key] = { S, J, fps, F: S.length / (J * 12) };
     }
-  } catch (e) { log(`animation ${name}: ${e.message}`); return; }
-  if (mesh !== restMesh || $("anim").value !== name) return;  // changed while loading
-  restAnim = { mesh, skin: ud.skin, ...ud.clips[name], t: 0, f: -1 };
+  } catch (e) { log(`${name ? "animation " + name : "A-pose"}: ${e.message}`); return; }
+  if (!current()) return;  // changed while loading
+  restAnim = { mesh, skin: ud.skin, ...ud.clips[key], t: 0, f: -1 };
 }
+function setAposeSlider(v) { $("apose").value = v; $("aposev").textContent = (+v).toFixed(2); }
+let aposeTimer = null;
+$("apose").oninput = () => {
+  $("aposev").textContent = (+$("apose").value).toFixed(2);
+  if ($("anim").value) return;  // a clip is playing: the pose shows once it's stopped
+  if (mode !== "rest" && restMesh) setMode("rest");
+  clearTimeout(aposeTimer);
+  aposeTimer = setTimeout(() => startRestAnim(""), 40);
+};
+$("apose").onchange = () => {
+  if (jobId) fetch(`/api/jobs/${jobId}/pose`, { method: "POST", headers: { "Content-Type": "application/json" },
+                                               body: JSON.stringify({ amount: aposeAmount() }) });
+};
 function stepRestAnim(dt) {
   const a = restAnim;
   if (!a || a.mesh !== restMesh) return;

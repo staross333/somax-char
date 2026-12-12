@@ -24,6 +24,8 @@ Routes
   GET  /api/jobs/<id>/frame      -> latest fit vertices (float32 LE, Vx3); header X-Frame-Id
   GET  /api/jobs/<id>/faces      -> int32 triangles (Fx3)
   GET  /api/jobs/<id>/rest       -> float32 rest-pose vertices
+  GET  /api/jobs/<id>/pose?amount= -> display A-pose skinning matrices (scripts/display_pose.py), /anim format
+  POST /api/jobs/<id>/pose       -> {"amount"}: save the A-pose correction strength (used by the export)
   GET  /api/jobs/<id>/dist       -> float32 (V) signed distance fit -> scan of the last fit's mid mesh, metres (NaN: not fitted)
   GET  /api/jobs/<id>/file/<n>   -> download a result file
   GET  /api/hairs                -> HairDeck hair files in data/hair
@@ -372,6 +374,7 @@ def fit_worker(job: Job, height, quality, smoothness, symmetry, face_detail, rem
                 job.status = "fitted"
                 job.files = _list_files(job)
             save_meta(job, stats=job.stats, face_used=job.face_used)
+            ensure_rebind(job.dir, job.add_log)  # the fit wrote the A-pose rest at the default strength
         except fit_scan.FitStopped:
             job.status = "stopped"
             job.add_log("stopped by user")
@@ -485,13 +488,15 @@ def export_worker(job: Job, tex_res, name, formats):
                                 forward=h["forward"], collide=h["collide"])
                 hair_args = ["--hair", str(hair_npz)]
                 job.add_log(f"[hair] {h['name']}")
+        ensure_rebind(job.dir, job.add_log)
         job.stage = "blender"
         blender = blender_path()
         if not blender_found(blender):
             raise RuntimeError(f"Blender not found at {blender} (use 'set Blender path' under Export)")
         run_logged(job, [blender, "-b", "--factory-startup", "-P", str(SCRIPTS / "blender_export.py"), "--",
                          str(fit_dir / "package.npz"), str(fit_dir / "albedo.png"),
-                         str(exp_dir / f"{name}.fbx"), name, "--formats", ",".join(formats)]
+                         str(exp_dir / f"{name}.fbx"), name, "--formats", ",".join(formats),
+                         "--pose_amount", str(pose_amount(job.dir))]
                    + (["--detail", str(fit_dir / "detail_bake.npz")] if (fit_dir / "detail_bake.npz").exists() else [])
                    + hair_args,
                    cwd=str(exp_dir))
@@ -554,16 +559,73 @@ def skin_data(pkg_path):
 def anim_data(pkg_path, clip):
     """Per-frame skinning matrices (F,J,3,4) f32 row-major: joint world @ inverse bind."""
     import numpy as np
-    from anim_bvh import ANIM_DIR, clip_world
+    from anim_bvh import ANIM_DIR, IN_PLACE, LOOPS, clip_world
 
     def make():
         pkg = np.load(pkg_path)
         names = [str(n) for n in pkg["joint_names"]]
         bw = pkg["bind_world"].astype(np.float64)
-        W, fps = clip_world(ANIM_DIR / f"{clip}.bvh", bw, names, in_place=(clip == "walk"))
+        W, fps = clip_world(ANIM_DIR / f"{clip}.bvh", bw, names, in_place=(clip in IN_PLACE), loop=(clip in LOOPS))
         S = W @ np.linalg.inv(bw)[None]
         return S[:, :, :3, :].astype("<f4").tobytes(), fps, len(names)
     return _cached(("anim", str(pkg_path), clip), pkg_path, make)
+
+
+def pose_amount(job_dir: Path) -> float:
+    """Saved strength of the display A-pose correction (scripts/display_pose.py), 0..1."""
+    from display_pose import DEFAULT_AMOUNT
+    try:
+        return min(max(float(load_meta(job_dir).get("display_pose", DEFAULT_AMOUNT)), 0.0), 1.0)
+    except (TypeError, ValueError):
+        return DEFAULT_AMOUNT
+
+
+def ensure_scan_world(fit_dir: Path):
+    """The scan pose's joints (needed for the back / neck part of the display pose); fits made before they were
+    saved get them computed once, on the GPU unless a fit holds it (then the arms-only pose is used for now)."""
+    from display_pose import SCAN_WORLD_FILE
+    if (fit_dir / SCAN_WORLD_FILE).exists() or not (fit_dir / "params.npz").exists():
+        return
+    if GPU_LOCK.acquire(blocking=False):
+        try:
+            from fit_common import ensure_scan_world as ensure
+            ensure(fit_dir)
+        finally:
+            GPU_LOCK.release()
+
+
+REBIND_LOCK = threading.Lock()
+
+
+def ensure_rebind(job_dir: Path, log=None):
+    """The package's apose_* keys (the display A-pose as rest pose, display_pose.write_rebind) at the saved
+    strength, for other apps reading package.npz. Cheap when already current."""
+    import display_pose as dp
+    pkg = job_dir / "fit" / "package.npz"
+    if not pkg.exists():
+        return
+    ensure_scan_world(pkg.parent)
+    try:
+        with REBIND_LOCK:  # one writer at a time (slider saves run in threads)
+            wrote = dp.write_rebind(pkg, pose_amount(job_dir))
+        if wrote and log:
+            log(f"[pose] package rest pose: display A-pose at {pose_amount(job_dir):.2f}")
+    except Exception as e:  # noqa: BLE001 - derived data: never fail the caller over it
+        print("rebind failed:", repr(e), flush=True)
+        if log:
+            log("[pose] could not write the A-pose rest into package.npz: " + repr(e))
+
+
+def pose_data(pkg_path, amount):
+    """Skinning matrices (1,J,3,4) f32 of the display A-pose at `amount`, in the /anim format."""
+    import numpy as np
+    import display_pose as dp
+    ensure_scan_world(pkg_path.parent)
+    sw = pkg_path.parent / dp.SCAN_WORLD_FILE
+    key = ("pose", str(pkg_path), sw.exists())  # recomputed once the scan pose shows up
+    bw, parents, names, corr = _cached(key, pkg_path, lambda: dp.load_for_package(pkg_path))
+    S = dp.pose_world(bw, parents, names, corr, amount) @ np.linalg.inv(bw)
+    return S[None, :, :3, :].astype("<f4").tobytes(), len(names)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -678,6 +740,17 @@ class Handler(BaseHTTPRequestHandler):
             body, fps, nj = anim_data(pkg_path, clip)
             return self._send(200, body, "application/octet-stream",
                               {"X-Fps": str(fps), "X-Joints": str(nj), "Access-Control-Expose-Headers": "X-Fps, X-Joints"})
+        if what == "pose":  # display A-pose, one frame in the /anim format; ?amount= (default: the saved one)
+            pkg_path = job.dir / "fit" / "package.npz"
+            if not pkg_path.exists() or job.status == "fitting":
+                return self._send(204)
+            try:
+                amount = min(max(float(parse_qs(u.query)["amount"][0]), 0.0), 1.0)
+            except (KeyError, ValueError):
+                amount = pose_amount(job.dir)
+            body, nj = pose_data(pkg_path, amount)
+            return self._send(200, body, "application/octet-stream",
+                              {"X-Fps": "1", "X-Joints": str(nj), "Access-Control-Expose-Headers": "X-Fps, X-Joints"})
         if what == "textured":
             pkg_path = job.dir / "fit" / "package.npz"
             if not pkg_path.exists():
@@ -877,6 +950,19 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/jobs/([\w-]+)/hair", path)
         if m:
             return self._post_hair(m.group(1))
+        m = re.fullmatch(r"/api/jobs/([\w-]+)/pose", path)
+        if m:
+            job = self._job(m.group(1))
+            if job is None:
+                return
+            try:
+                amount = min(max(float(self._json_body().get("amount")), 0.0), 1.0)
+            except (TypeError, ValueError):
+                return self._send(400, {"error": "amount must be a number 0..1"})
+            save_meta(job, display_pose=amount)
+            if job.status not in BUSY:  # a running fit / export writes the package itself
+                threading.Thread(target=ensure_rebind, args=(job.dir,), daemon=True).start()
+            return self._send(200, {"display_pose": amount})
         m = re.fullmatch(r"/api/jobs/([\w-]+)/(fit|refine|face|stop|bake|export|open)", urlparse(self.path).path)
         if not m:
             return self._send(404, {"error": "not found"})
@@ -912,8 +998,8 @@ class Handler(BaseHTTPRequestHandler):
             save_meta(job, fit_params=body)
             threading.Thread(target=fit_worker, daemon=True, args=(
                 job, float(body.get("height", 1.70)), float(body.get("quality", 1.0)),
-                float(body.get("smoothness", 1.0)), float(body.get("symmetry", 0.5)),
-                float(body.get("face_detail", 0.3)), bool(body.get("remove_internal", True)),
+                float(body.get("smoothness", 0.3)), float(body.get("symmetry", 0.5)),
+                float(body.get("face_detail", 0.95)), bool(body.get("remove_internal", True)),
                 detail_only, bool(body.get("use_face", False)), face_only)).start()
         elif action == "stop":
             job.stop = True
