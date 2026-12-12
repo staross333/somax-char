@@ -22,9 +22,10 @@ jobs/
 out/
 
 # Local data: scans, models, downloaded animations (BONES-SEED terms), hair assets.
-# Only the face presets are part of the repository.
+# Only the face presets and the hair assets are part of the repository.
 data/*
 !data/Faces/
+!data/hair/
 data/Faces/*.lnk
 data/face_folders.json
 
