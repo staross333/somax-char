@@ -20,6 +20,8 @@ eyeballs and a 78-joint skeleton.
 ## Install
 
 ```bat
+git clone https://github.com/staross333/somax-char.git
+cd somax-char
 install.bat
 ```
 
@@ -60,6 +62,15 @@ run_app.bat
 ```
 
 This starts the app and opens http://127.0.0.1:8765 once it's ready. Set `PORT` to use another port.
+
+### Usage 
+
+- Generate a 3D-mesh using a local workflow (e.g. [Trellis](https://www.youtube.com/watch?v=o7VJnIN31Ds)) or online (e.g. [hunyuan](https://3d.hunyuan.tencent.com))
+- Use a reference image of the character in A-pose, with minimal, skin-tight clothing, no hair and no accessories, uniform lighting and a clean background.
+- Optional reference images of the face can be provided to replace the model face.
+
+- **Models:** a pack of 3D models (about 1 GB) is available from the
+  [models-v1 release](https://github.com/staross333/somax-char/releases/tag/models-v1).
 
 ### A-pose correction
 
