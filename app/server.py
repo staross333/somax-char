@@ -9,7 +9,7 @@ Routes
   GET  /api/face-presets/img?folder=<i>&file=<n> -> a preset picture
   POST /api/face-folders         -> {"path"} adds a preset folder, {"path","remove":true} removes one
   POST /api/jobs/<id>/face-preset -> {"folder","name"}: copy that pair in as the job's face pictures
-  POST /api/jobs/<id>/fit        -> {"height","quality","smoothness",...,"use_face"}
+  POST /api/jobs/<id>/fit        -> {"height","fit_size","quality","smoothness",...,"use_face"}
   POST /api/jobs/<id>/refine     -> same body; detail stage only, on the saved body fit
   POST /api/jobs/<id>/face       -> same body; like refine with the face pictures, but fails (keeping the
                                     current result) when the face can't be read
@@ -329,7 +329,7 @@ def read_face(job: Job):
 
 
 def fit_worker(job: Job, height, quality, smoothness, symmetry, face_detail, remove_internal, detail_only=False,
-               use_face=False, require_face=False):
+               use_face=False, require_face=False, fit_size=None):
     job.status = "queued"
     job.add_log("waiting for GPU..." + (" (face only)" if require_face else " (detail-only refine)" if detail_only else ""))
     with GPU_LOCK:
@@ -368,7 +368,7 @@ def fit_worker(job: Job, height, quality, smoothness, symmetry, face_detail, rem
                                    smoothness=smoothness, symmetry=symmetry, face_detail=face_detail,
                                    remove_internal=remove_internal, detail_only=detail_only,
                                    on_progress=on_progress, should_stop=lambda: job.stop, save_previews=False,
-                                   face_coeffs=face_coeffs)
+                                   face_coeffs=face_coeffs, size=fit_size or fit_scan.FIT_SIZE)
             with job.lock:
                 job.rest = res["rest"].tobytes()
                 job.rest_id += 1
@@ -992,7 +992,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(409, {"error": "add a front and a profile picture first"})
                 # height and internal-face removal belong to the saved body fit, whatever the form says now
                 saved = load_meta(job.dir).get("fit_params", {})
-                body.update({k: saved[k] for k in ("height", "quality", "remove_internal") if k in saved},
+                body.update({k: saved[k] for k in ("height", "fit_size", "quality", "remove_internal") if k in saved},
                             use_face=True)
             else:
                 job.rest = None  # a face-only run keeps the current mesh until it has a new one
@@ -1004,7 +1004,7 @@ class Handler(BaseHTTPRequestHandler):
                 job, float(body.get("height", 1.70)), float(body.get("quality", 1.0)),
                 float(body.get("smoothness", 0.3)), float(body.get("symmetry", 0.5)),
                 float(body.get("face_detail", 0.95)), bool(body.get("remove_internal", True)),
-                detail_only, bool(body.get("use_face", False)), face_only)).start()
+                detail_only, bool(body.get("use_face", False)), face_only, float(body.get("fit_size") or 0))).start()
         elif action == "stop":
             job.stop = True
         elif action in ("bake", "export"):

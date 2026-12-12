@@ -49,7 +49,7 @@ Optional extras:
 - **Demo animations:** `.venv\Scripts\python.exe scripts\fetch_anims.py` downloads a few BONES-SEED clips
   into `data\anims`. They are under BONES-SEED's own terms. Exports include whichever of these clips are there;
   other files in the folder are not exported.
-- **Hair:** put HairDeck hair GLBs in `data\hair`.
+- **Hair:** a few HairDeck hairstyles are included in `data\hair`; put more HairDeck GLBs there to add them.
 - **Models:** a pack of 3D models (about 1 GB) is available from the
   [models-v1 release](https://github.com/staross333/somax-char/releases/tag/models-v1).
 

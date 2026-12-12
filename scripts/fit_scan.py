@@ -1,11 +1,13 @@
 """Fit SOMA (native identity) to a high-res scan/sculpt mesh, then add detail offsets.
 
 Pipeline (speed-oriented):
-  prep      load scan, scale to height, drop internal faces (GPU visibility), sample -> cached on disk
+  prep      load scan, scale to FIT_HEIGHT, drop internal faces (GPU visibility), sample -> cached on disk
   coarse    low LOD (4.5k verts): root align, batched arm/hand searches, pose, identity+scales
             GPU closest-point queries (Warp BVH), early stopping, identity cached when frozen
   refine    mid LOD pose refinement with cached identity
   detail    ICP + sparse linear solve for rest-space offsets (detail_solve.py)
+The fit runs at its own size, whatever `height` is: SOMA starts at a fixed size, so the scan's size relative to it
+decides which solution the coarse stages settle in. `height` only scales the result.
 `run_fit(..., detail_only=True)` reuses the saved coarse result and only re-runs the detail stage.
 """
 import argparse
@@ -21,6 +23,10 @@ from detail_solve import solve_detail
 from display_pose import SCAN_WORLD_FILE
 from fit_common import DEV, SomaFit, batched_chamfer, build_package, robust
 from gpu_query import SurfaceQuery, outer_faces_mask
+
+
+FIT_HEIGHT = 1.70  # SOMA's own height; the scan is fitted at this height times a size factor
+FIT_SIZE = 1.05    # default factor (scripts/diag_height.py); the UI's "Fit size" slider has the same default
 
 
 class FitStopped(Exception):
@@ -56,10 +62,14 @@ def prepare_scan(scan_path, cache_dir, height, remove_internal, n_samples=60000,
 
 def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=0.3, symmetry=0.5, face_detail=0.95,
             remove_internal=True, detail_only=False, on_progress=None, should_stop=None,
-            save_previews=False, n_pts=None, face_coeffs=None, foot_match=True, detail_kw=None):
+            save_previews=False, n_pts=None, face_coeffs=None, foot_match=True, detail_kw=None,
+            size=FIT_SIZE):
     """Fit SOMA to `scan_path`; write params/package into `out`.
 
     on_progress(dict): stage, step, total, message, metrics, verts (np.float32 or None), lod ('low'|'mid')
+    height       height of the result in metres; it does not influence the fit
+    size         fit the scan at FIT_HEIGHT * size: another value can get a bad fit out of a wrong solution
+                 (detail_only keeps the saved fit's)
     quality      scales the iteration caps of the coarse stages (early stopping usually ends sooner)
     smoothness   scales the Laplacian weight of the detail solve
     symmetry     0..1 left/right symmetry of detail offsets
@@ -77,11 +87,14 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=0.3, symmetry=0
     detail_rounds = detail_kw.pop("rounds", 10)
     total = sum(plan.values()) + detail_rounds
     state = {"step": 0}
+    to_out = lambda: height / (FIT_HEIGHT * size)  # fit units -> metres of the result
     timings = {}
 
     def emit(stage, message="", metrics=None, verts=None, lod="mid"):
         print(f"[{stage}] {message}", flush=True)
         if on_progress:
+            if verts is not None:
+                verts = verts * np.float32(to_out())
             on_progress(dict(stage=stage, step=state["step"], total=total, message=message,
                              metrics=metrics or {}, verts=verts, lod=lod))
 
@@ -92,13 +105,21 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=0.3, symmetry=0
     # ---------------------------------------------------------------- prep
     t = time.time()
     emit("load", "preparing scan")
-    sc = prepare_scan(scan_path, out, height, remove_internal, log=lambda m: emit("load", m))
-    s = float(sc["scale"])
+    sc = prepare_scan(scan_path, out, FIT_HEIGHT, remove_internal, log=lambda m: emit("load", m))
+    s = float(sc["scale"]) * height / FIT_HEIGHT
     emit("load", f"scan scale {s:.4f}", metrics={"scan_scale": s})
-    scan_q = SurfaceQuery(sc["verts"], sc["faces"])
-    samples = torch.from_numpy(sc["samples"]).to(DEV)
     sample_n = torch.from_numpy(sc["sample_normals"]).to(DEV)
-    pts = sc["samples"]
+    scan_q = samples = pts = None
+
+    def set_size(f):
+        """Work on the scan at FIT_HEIGHT * f."""
+        nonlocal size, scan_q, samples, pts
+        size = float(f)
+        scan_q = SurfaceQuery(sc["verts"] * np.float32(f), sc["faces"])
+        pts = sc["samples"] * np.float32(f)
+        samples = torch.from_numpy(pts).to(DEV)
+
+    set_size(size)
     emit("load", "loading SOMA model (cached after first run)")
     fit = SomaFit(lods=("low", "mid"))
     timings["prep"] = time.time() - t
@@ -141,6 +162,7 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=0.3, symmetry=0
         sub = samples[torch.randperm(len(samples), device=DEV)[:n_cov]]
         hist = []
         start_step = state["step"]
+        mm = to_out() * 1000
         for it in range(max_iters):
             check_stop()
             opt.zero_grad()
@@ -165,7 +187,7 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=0.3, symmetry=0
             hist.append(loss.item())
             done = it >= 30 and it % 10 == 0 and (hist[-21] - hist[-1]) < 1e-3 * hist[-21]
             if it % 10 == 0 or it == max_iters - 1 or done:
-                m = {"loss": hist[-1], "fwd_mm": d_fwd.mean().item() * 1000, "bwd_mm": d_bwd.mean().item() * 1000}
+                m = {"loss": hist[-1], "fwd_mm": d_fwd.mean().item() * mm, "bwd_mm": d_bwd.mean().item() * mm}
                 emit(stage, f"{it+1}/{max_iters} fit {m['fwd_mm']:.1f}mm cover {m['bwd_mm']:.1f}mm",
                      metrics=m, verts=v.detach().cpu().numpy().astype(np.float32), lod=lod)
             if done:
@@ -174,10 +196,20 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=0.3, symmetry=0
         timings[stage] = time.time() - t1
         emit(stage, f"done in {timings[stage]:.1f}s ({it+1} iters)")
 
+    PARAMS = ("betas", "scales", "log_gs", "pose", "transl")
+
     if detail_only:
-        ck = np.load(out / "coarse.npz")
+        ck = dict(np.load(out / "coarse.npz"))
+        if "size" in ck:
+            set_size(ck["size"])
+        elif (out / "params.npz").exists():  # older fits ran at the height asked for
+            set_size(float(np.load(out / "params.npz")["scan_scale"]) / float(sc["scale"]))
+        else:
+            set_size(height / FIT_HEIGHT)
+        if "size" not in ck:  # params.npz is about to change
+            np.savez(out / "coarse.npz", **ck, size=size)
         with torch.no_grad():
-            for k in ("betas", "scales", "log_gs", "pose", "transl"):
+            for k in PARAMS:
                 getattr(fit, k).copy_(torch.from_numpy(ck[k]).to(DEV))
         emit("load", "loaded coarse fit (detail-only rerun)")
     else:
@@ -196,7 +228,7 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=0.3, symmetry=0
         if foot_match:
             # feet = scan points in the bottom 5% of the height, split left/right of the root
             cx = fit.transl[0, 0].item()
-            low = pts[:, 1] < pts[:, 1].min() + 0.05 * height
+            low = pts[:, 1] < pts[:, 1].min() + 0.05 * FIT_HEIGHT * size
             for side, sgn in (("Left", 1), ("Right", -1)):
                 sel = low & ((pts[:, 0] - cx) * sgn > 0)
                 if sel.sum() >= 50:
@@ -275,7 +307,7 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=0.3, symmetry=0
         run("B2-mid", [{"params": [fit.transl], "lr": 1e-3}, {"params": [fit.pose], "lr": 3e-3}],
             plan["B2-mid"], lod="mid", w_arm=0.2, w_foot=0.2)
         np.savez(out / "coarse.npz", **{k: getattr(fit, k).detach().cpu().numpy()
-                                         for k in ("betas", "scales", "log_gs", "pose", "transl")})
+                                         for k in PARAMS}, size=size)
 
     # ---------------------------------------------------------------- detail (ICP + linear solve)
     check_stop()
@@ -292,6 +324,7 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=0.3, symmetry=0
 
     def on_round(r, n, m, verts):
         state["step"] = base_step + r + 1
+        m = dict(m, fwd_mm=m["fwd_mm"] * to_out(), bwd_mm=m["bwd_mm"] * to_out())
         emit("C-detail", f"round {r+1}/{n} fit {m['fwd_mm']:.1f}mm cover {m['bwd_mm']:.1f}mm "
                          f"matched {m['matched']*100:.0f}%", metrics=m, verts=verts)
 
@@ -300,6 +333,17 @@ def run_fit(scan_path, out, height=1.70, quality=1.0, smoothness=0.3, symmetry=0
                                     should_stop=should_stop)
     timings["C-detail"] = dstats["total_s"]
     emit("C-detail", f"done in {dstats['total_s']:.1f}s (factorisation {dstats['factor_s']:.1f}s)")
+
+    # ---------------------------------------------------------------- to the height asked for
+    k = to_out()
+    base = fit._base_rest["mid"] * k  # may hold the grafted head, which the parameters don't
+    with torch.no_grad():
+        fit.log_gs += float(np.log(k))
+        fit.transl *= k
+        D, posed = D * k, posed * k
+        fit._prepare("mid")
+    fit._base_rest["mid"] = base
+    set_size(height / FIT_HEIGHT)
 
     # ---------------------------------------------------------------- save
     t = time.time()
@@ -346,6 +390,7 @@ if __name__ == "__main__":
     ap.add_argument("scan")
     ap.add_argument("--out", default="out/scan")
     ap.add_argument("--height", type=float, default=1.70)
+    ap.add_argument("--size", type=float, default=FIT_SIZE, help="fit at this x FIT_HEIGHT; try others if a fit is bad")
     ap.add_argument("--quality", type=float, default=1.0)
     ap.add_argument("--smoothness", type=float, default=0.3)
     ap.add_argument("--symmetry", type=float, default=0.5)
@@ -360,4 +405,4 @@ if __name__ == "__main__":
     fc = json.loads(Path(a.face_json).read_text())["mhr_head"] if a.face_json else None
     run_fit(a.scan, a.out, a.height, a.quality, a.smoothness, a.symmetry, a.face_detail,
             not a.keep_internal, a.detail_only, save_previews=a.previews, face_coeffs=fc,
-            foot_match=not a.no_foot, detail_kw=json.loads(a.detail_kw) if a.detail_kw else None)
+            foot_match=not a.no_foot, size=a.size, detail_kw=json.loads(a.detail_kw) if a.detail_kw else None)
