@@ -7,6 +7,6 @@ if not exist ".venv\Scripts\python.exe" (
   exit /b 1
 )
 if "%PORT%"=="" set PORT=8765
-start "" "http://127.0.0.1:%PORT%/"
-".venv\Scripts\python.exe" -W ignore app\server.py
+rem --open: the server opens the page in the browser once it is ready
+".venv\Scripts\python.exe" -W ignore app\server.py --open
 pause

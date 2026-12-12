@@ -13,11 +13,25 @@ set "TORCH_INDEX=https://download.pytorch.org/whl/cu126"
 if /i "%~1"=="cpu" set "TORCH_INDEX=https://download.pytorch.org/whl/cpu"
 set "PY=.venv\Scripts\python.exe"
 
-where uv >nul 2>nul || (
-  echo [!] uv not found. Install it, then run install.bat again:
-  echo     powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
-  goto :fail
-)
+where uv >nul 2>nul && goto :uv_ok
+rem uv may be installed but not on this window's PATH yet: look where its installer puts it
+set "PATH=%PATH%;%USERPROFILE%\.local\bin"
+if defined XDG_BIN_HOME set "PATH=%PATH%;%XDG_BIN_HOME%"
+if defined UV_INSTALL_DIR set "PATH=%PATH%;%UV_INSTALL_DIR%"
+where uv >nul 2>nul && goto :uv_ok
+echo uv (https://docs.astral.sh/uv/) is needed to install Python and the packages, and was not found.
+if defined CI goto :uv_manual
+choice /c YN /m "Download and run its official installer from astral.sh now"
+if errorlevel 2 goto :uv_manual
+powershell -NoProfile -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+where uv >nul 2>nul && goto :uv_ok
+echo [!] uv is still not found after running its installer.
+:uv_manual
+echo [!] Install uv, then run install.bat again in a new window:
+echo     powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+goto :fail
+:uv_ok
+
 where git >nul 2>nul || (echo [!] git not found: install Git for Windows, https://git-scm.com & goto :fail)
 git lfs version >nul 2>nul || (echo [!] git-lfs not found: install it, https://git-lfs.com & goto :fail)
 

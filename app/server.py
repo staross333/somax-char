@@ -41,6 +41,7 @@ import tempfile
 import threading
 import traceback
 import uuid
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -1042,13 +1043,18 @@ class ExclusiveServer(ThreadingHTTPServer):
 
 def main():
     port = int(os.environ.get("PORT", 8765))
+    url = f"http://127.0.0.1:{port}/"
+    open_page = (lambda: webbrowser.open(url)) if "--open" in sys.argv[1:] else (lambda: None)
     try:
         srv = ExclusiveServer(("127.0.0.1", port), Handler)
     except OSError as e:
         print(f"[!] port {port} is already in use ({e}). Another instance of the app is probably running;"
               f" close it or set PORT to another value.", flush=True)
+        open_page()  # show the running instance
         sys.exit(1)
-    print(f"SOMA fit app on http://127.0.0.1:{port}  (Ctrl+C to quit)", flush=True)
+    print(f"SOMA fit app on {url}  (Ctrl+C to quit)", flush=True)
+    # the socket is already listening: a request made before serve_forever waits instead of being refused
+    threading.Thread(target=open_page, daemon=True).start()
     threading.Thread(target=warmup, daemon=True).start()
     srv.serve_forever()
 
