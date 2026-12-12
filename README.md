@@ -10,7 +10,7 @@ eyeballs and a 78-joint skeleton.
 ## Requirements
 
 - Windows 10 or 11
-- [uv](https://docs.astral.sh/uv/) (installs Python 3.11 for you)
+- [uv](https://docs.astral.sh/uv/) (installs Python 3.11 for you). If it's missing, `install.bat` offers to install it.
 - [Git for Windows](https://git-scm.com) with [git-lfs](https://git-lfs.com) (included in recent Git for Windows)
 - An NVIDIA GPU with CUDA is recommended. CPU-only works, but fitting is much slower.
 - [Blender](https://www.blender.org) (tested with 5.2), for the export only. If the app can't find Blender,
@@ -50,6 +50,8 @@ Optional extras:
   into `data\anims`. They are under BONES-SEED's own terms. Exports include whichever of these clips are there;
   other files in the folder are not exported.
 - **Hair:** put HairDeck hair GLBs in `data\hair`.
+- **Models:** a pack of 3D models (about 1 GB) is available from the
+  [models-v1 release](https://github.com/staross333/somax-char/releases/tag/models-v1).
 
 ## Run
 
@@ -57,7 +59,7 @@ Optional extras:
 run_app.bat
 ```
 
-This opens http://127.0.0.1:8765. Set `PORT` to use another port.
+This starts the app and opens http://127.0.0.1:8765 once it's ready. Set `PORT` to use another port.
 
 ### A-pose correction
 
