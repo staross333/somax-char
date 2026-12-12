@@ -1,7 +1,7 @@
 """Download the demo clips (SOMA BVH, BONES-SEED dataset via its public viewer) into data/anims/.
 
 BONES-SEED is licensed separately (https://huggingface.co/datasets/bones-studio/seed, accept its terms).
-blender_export.py bakes every clip found there into the exported .blend / FBX / GLB.
+blender_export.py bakes those found there (anim_bvh.CLIPS) into the exported .blend / FBX / GLB.
 """
 import json
 import urllib.request

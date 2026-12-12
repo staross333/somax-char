@@ -47,7 +47,8 @@ The first SOMA fit (or this check) downloads SOMA-X's model assets from Hugging 
 Optional extras:
 
 - **Demo animations:** `.venv\Scripts\python.exe scripts\fetch_anims.py` downloads a few BONES-SEED clips
-  into `data\anims`. They are under BONES-SEED's own terms, and exports include every clip found there.
+  into `data\anims`. They are under BONES-SEED's own terms. Exports include whichever of these clips are there;
+  other files in the folder are not exported.
 - **Hair:** put HairDeck hair GLBs in `data\hair`.
 
 ## Run
@@ -57,6 +58,12 @@ run_app.bat
 ```
 
 This opens http://127.0.0.1:8765. Set `PORT` to use another port.
+
+### A-pose correction
+
+SOMA-X's own A-pose has bent elbows and a forward head. The "A-pose correction" slider replaces it with the
+scan's back, neck and shoulder posture and straight arms: 0 keeps SOMA-X's pose, 1 (the default) is the full
+correction. Exports use the corrected pose as their rest (bind) pose, and also include it as an `APose` clip.
 
 ## Credits
 

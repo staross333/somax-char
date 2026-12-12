@@ -76,15 +76,18 @@ def face_folders():
     return [str(FACES_DEFAULT)] + [f for f in extra if Path(f) != FACES_DEFAULT]
 
 
+BLENDER_DEFAULTS = tuple(Path(rf"{d}:\Program Files\Blender Foundation\Blender 5.2\blender.exe") for d in "CD")
+
+
 def blender_path():
-    """blender.exe: the path set in the UI, else the BLENDER env var, else the usual install folder."""
+    """blender.exe: the path set in the UI, else the BLENDER env var, else the usual install folder (C:, then D:)."""
     try:
         p = json.loads(BLENDER_CFG.read_text())["path"]
         if p:
             return p
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    return os.environ.get("BLENDER", r"D:\Program Files\Blender Foundation\Blender 5.2\blender.exe")
+    return os.environ.get("BLENDER") or str(next((p for p in BLENDER_DEFAULTS if p.is_file()), BLENDER_DEFAULTS[0]))
 
 
 def blender_found(p=None):
