@@ -238,7 +238,9 @@ class SomaFit:
         return float(scores[b])
 
     def search_hand_orientation(self, side, score_batch, lod="low"):
-        """Batched discrete search over forearm then wrist rotations."""
+        """Batched discrete search over forearm then wrist rotations. Scans are in A-pose, so the index side of the
+        hand points forward (+z): a hand turned 180 degrees covers the scan's almost as well and would win at random."""
+        index, pinky = (self.names.index(f"{side}Hand{f}1") for f in ("Index", "Pinky"))
         ids = self.hand_vertex_ids(side, lod)
         cands = [np.zeros(3)] + [ax * a for ax in np.eye(3) for a in (np.pi / 2, -np.pi / 2, np.pi)]
         cands = torch.from_numpy(np.array(cands)).float().to(DEV)
@@ -248,6 +250,13 @@ class SomaFit:
             poses = self.pose.detach().clone().repeat(len(cands), 1, 1)
             poses[:, ji] = poses[:, ji] + cands
             sc = score_batch(self.pose_batch(poses, lod)[:, ids])
+            with torch.no_grad():
+                jp = self.layers[lod].pose(poses * self.pose_mask, transl=self.transl.detach().expand(len(poses), -1),
+                                           apply_correctives=False, fk_only=True).joints
+            across = jp[:, index] - jp[:, pinky]
+            forward = across[:, 2] > 0.2 * across.norm(dim=1)
+            if forward.any():
+                sc = torch.where(forward, sc, torch.full_like(sc, float("inf")))
             b = int(torch.argmin(sc))
             self.set_joint(joint, poses[b, ji])
             best = float(sc[b])

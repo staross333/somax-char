@@ -36,7 +36,8 @@
   <div id="scaninfo" style="color:var(--mut)"></div>
 
   <h2>2 · Fit</h2>
-  <div class="row" title="Real height of the person. The scan is scaled so that its total height (top to bottom, hair and shoes included) matches this. After changing it, use Run fit."><label>Height (m)</label><input id="height" type="number" step="0.01" value="1.70"></div>
+  <div class="row" title="Real height of the person. It sets the total height of the result (top to bottom, hair and shoes included) and doesn't affect how well the body fits. After changing it, use Run fit."><label>Height (m)</label><input id="height" type="number" step="0.01" value="1.70"></div>
+  <div class="row" title="Size of the scan relative to the body model while fitting. The result keeps the Height above. The default suits most scans; if the fit comes out wrong (head too high, legs or arms misplaced), try another value and use Run fit."><label>Fit size <b id="fsv">1.05</b></label><input id="fitsize" type="range" min="0.85" max="1.25" step="0.01" value="1.05"></div>
   <div class="row" title="How many optimisation steps the body fit (pose and shape) may take. Each stage still stops early once it stops improving. Only affects Run fit, not Refine detail or Fit face."><label>Quality</label>
     <select id="quality"><option value="0.4">Fast</option><option value="1" selected>Normal</option><option value="1.6">High</option></select></div>
   <div class="row" title="How freely each point of the fitted mesh may move on its own to reach the scan (the scan itself never changes). Lower: the fit hugs the scan closely, scan noise and bumps included. Higher: neighbouring points move together, so the surface is cleaner but small features (nose edges, lips, folds) get softer. After a fit, releasing the slider re-runs the detail stage (a few seconds); turn on Show distance to see the effect."><label>Detail smoothness <b id="smv">0.30</b></label><input id="smooth" type="range" min="-2" max="2" step="0.01" value="-1.74"></div>
@@ -485,6 +486,7 @@ async function handleFile(file) {
   resetResults();
   $("scaninfo").textContent = `${file.name} · ${(file.size / 1e6).toFixed(1)} MB`;
   $("name").value = baseName(file.name);
+  $("fitsize").value = $("fitsize").defaultValue; $("fitsize").oninput();  // tuned per scan
   setStatus("Loading preview…");
   loadScanLocal(file).catch((e) => log("preview failed: " + e));
   await new Promise((res, rej) => {
@@ -537,6 +539,7 @@ async function openProject(id) {
   // settings of the last fit / export
   const fp = meta.fit_params || {};
   if (fp.height) $("height").value = fp.height;
+  $("fitsize").value = fp.fit_size || $("fitsize").defaultValue; $("fitsize").oninput();
   if (fp.quality) $("quality").value = String(fp.quality);
   if (fp.smoothness) { $("smooth").value = Math.log2(fp.smoothness); $("smooth").oninput(); }
   if (fp.symmetry !== undefined) { $("sym").value = fp.symmetry; $("sym").oninput(); }
@@ -910,6 +913,7 @@ window.addEventListener("keydown", (e) => { if (e.key === "Escape" && skin.open 
 // ---------------------------------------------------------------- fit control
 $("smooth").oninput = () => { $("smv").textContent = Math.pow(2, +$("smooth").value).toFixed(2); };
 $("sym").oninput = () => { $("syv").textContent = (+$("sym").value).toFixed(2); };
+$("fitsize").oninput = () => { $("fsv").textContent = (+$("fitsize").value).toFixed(2); };
 $("facedet").oninput = () => { $("fdv").textContent = (+$("facedet").value).toFixed(2); };
 // detail sliders: once there is a body fit, releasing one re-runs the detail stage (Refine detail, a few seconds) and
 // shows the result over the scan; a release while something runs refines once that is over
@@ -924,7 +928,7 @@ function autoRefine() {
 }
 for (const id of ["smooth", "sym", "facedet"]) $(id).onchange = autoRefine;
 function fitParams() {
-  return { height: +$("height").value, quality: +$("quality").value, smoothness: Math.pow(2, +$("smooth").value),
+  return { height: +$("height").value, fit_size: +$("fitsize").value, quality: +$("quality").value, smoothness: Math.pow(2, +$("smooth").value),
            symmetry: +$("sym").value, face_detail: +$("facedet").value, remove_internal: $("noint").checked,
            use_face: $("useface").checked };
 }
