@@ -2,6 +2,8 @@
 
 Turn a 3D body scan into a rigged, textured game character.
 
+<img src="docs/screenshot.png" alt="The app fitting the body model to a scan" width="600">
+
 A local web app fits NVIDIA's [SOMA-X](https://github.com/NVlabs/SOMA-X) body model to your scan.
 Front and profile pictures can shape the head and colour the face. You can bake the scan's texture,
 add HairDeck hair, preview demo animations, then export FBX, GLB and .blend files with three LODs,
@@ -52,7 +54,7 @@ Optional extras:
   into `data\anims`. They are under BONES-SEED's own terms. Exports include whichever of these clips are there;
   other files in the folder are not exported.
 - **Hair:** a few HairDeck hairstyles are included in `data\hair`; put more HairDeck GLBs there to add them.
-- **Models:** a pack of 3D models (about 1 GB) is available from the
+- **Models:** a pack of 3D models is available from the
   [models-v1 release](https://github.com/staross333/somax-char/releases/tag/models-v1).
 
 ## Run
@@ -69,7 +71,7 @@ This starts the app and opens http://127.0.0.1:8765 once it's ready. Set `PORT` 
 - Use a reference image of the character in A-pose, with minimal, skin-tight clothing, no hair and no accessories, uniform lighting and a clean background.
 - Optional reference images of the face can be provided to replace the model face.
 
-- **Models:** a pack of 3D models (about 1 GB) is available from the
+- **Models:** a pack of 3D models is available from the
   [models-v1 release](https://github.com/staross333/somax-char/releases/tag/models-v1).
 
 ### A-pose correction
